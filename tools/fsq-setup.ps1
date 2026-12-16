@@ -220,7 +220,7 @@ function Show-Step([int]$N, [int]$Total, [string]$Text) {
   Write-Host $Text -ForegroundColor Cyan
 }
 function Show-Row([string]$Label, [string]$Value, [string]$Color = 'Gray') {
-  Write-Host ('  {0,-22}' -f $Label) -ForegroundColor DarkGray -NoNewline
+  Write-Host ('  {0,-30}' -f $Label) -ForegroundColor DarkGray -NoNewline
   Write-Host $Value -ForegroundColor $Color
 }
 function Show-Ok([string]$Text) { Write-Host '  ' -NoNewline; Badge 'OK' 'Green'; Write-Host (' ' + $Text) -ForegroundColor Green }
@@ -499,7 +499,8 @@ function Show-Panel([string]$Dcs, $Latest, [switch]$Detailed) {
   Show-Row (T 'lbl_folder') $Dcs 'White'
   $target = Join-Path (HookDir $Dcs) $HookFile
   $v = Get-HookVersion $target
-  Write-Host ('  {0,-22}' -f (T 'lbl_hook')) -ForegroundColor DarkGray -NoNewline
+  $hookPad = if ($v) { 30 } else { 29 }
+  Write-Host ('  ' + (T 'lbl_hook').PadRight($hookPad)) -ForegroundColor DarkGray -NoNewline
   if (-not $v) { Badge (T 'b_none') 'Red' }
   else {
     Write-Host ($v + ' ') -ForegroundColor White -NoNewline
@@ -507,7 +508,7 @@ function Show-Panel([string]$Dcs, $Latest, [switch]$Detailed) {
     elseif ($Latest) { Badge (T 'b_latest') 'Green' }
   }
   Write-Host ''
-  Write-Host ('  {0,-22}' -f (T 'lbl_config')) -ForegroundColor DarkGray -NoNewline
+  Write-Host ('  {0,-29}' -f (T 'lbl_config')) -ForegroundColor DarkGray -NoNewline
   if (Test-Path -LiteralPath (ConfigPath $Dcs)) {
     $c = Read-FsqConfig $Dcs
     Badge (T 'b_cfg') 'Green'
