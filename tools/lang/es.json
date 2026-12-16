@@ -68,5 +68,6 @@
   "write": "¿Guardar la configuración?",
   "yes": "sí",
   "yes_words": "s,si,sí",
-  "yn": "[S/n]"
+  "yn": "[S/n]",
+  "last_used": "último uso"
 }

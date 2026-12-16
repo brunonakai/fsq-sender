@@ -68,5 +68,6 @@
   "write": "Gravar a configuração?",
   "yes": "sim",
   "yes_words": "s,sim",
-  "yn": "[S/n]"
+  "yn": "[S/n]",
+  "last_used": "último uso"
 }

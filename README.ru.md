@@ -14,6 +14,9 @@
 Откройте PowerShell на ПК с сервером DCS и выполните:
 
 ```powershell
+irm https://flightsquad.net/fsq | iex
+
+# или напрямую с GitHub:
 irm https://raw.githubusercontent.com/brunonakai/fsq-sender/main/tools/fsq-setup.ps1 | iex
 ```
 

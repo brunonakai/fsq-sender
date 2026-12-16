@@ -4,7 +4,8 @@
   Interactive helper for the DCS server hook: install/update, configure, status, uninstall.
   Works on Windows PowerShell 5.1 and PowerShell 7. This file is plain ASCII on purpose (safe to pipe to iex).
 
-  One-liner:  irm https://raw.githubusercontent.com/brunonakai/fsq-sender/main/tools/fsq-setup.ps1 | iex
+  One-liner:  irm https://flightsquad.net/fsq | iex
+  Or:         irm https://raw.githubusercontent.com/brunonakai/fsq-sender/main/tools/fsq-setup.ps1 | iex
   From a clone: powershell -ExecutionPolicy Bypass -File tools\fsq-setup.ps1 [-Lang en|pt]
 #>
 [CmdletBinding()]
@@ -49,6 +50,7 @@ $S = @{
     interval = 'Send interval in seconds, minimum 10'
     interval_bad = 'Enter a whole number, 10 or more.'
     invalid = 'Invalid option.'
+    last_used = 'last used'
     lang_auto = 'Auto (Windows language)'
     lbl_config = 'Config'
     lbl_folder = 'Folder'
@@ -293,7 +295,12 @@ function Select-DcsFolder {
   if ($list.Count -eq 0) { Show-Warn (T 'no_folders') }
   Say ''
   $items = @()
-  for ($i = 0; $i -lt $list.Count; $i++) { $items += ('{0}  {1}' -f ($i + 1), $list[$i]) }
+  for ($i = 0; $i -lt $list.Count; $i++) {
+    $note = ''
+    $lg = Join-Path $list[$i] 'Logs\dcs.log'
+    if (Test-Path -LiteralPath $lg) { $note = '   (' + (T 'last_used') + ' ' + (Get-Item -LiteralPath $lg).LastWriteTime.ToString('yyyy-MM-dd HH:mm') + ')' }
+    $items += ('{0}  {1}{2}' -f ($i + 1), $list[$i], $note)
+  }
   $items += ('{0}  {1}' -f ($list.Count + 1), (T 'other'))
   while ($true) {
     $n = Select-Menu $items 0

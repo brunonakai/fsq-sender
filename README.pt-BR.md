@@ -14,6 +14,9 @@ Idiomas: [English](README.md) · Português · [Español](README.es.md) · [Ру
 Abra o PowerShell no PC do servidor DCS e rode:
 
 ```powershell
+irm https://flightsquad.net/fsq | iex
+
+# ou, direto do GitHub:
 irm https://raw.githubusercontent.com/brunonakai/fsq-sender/main/tools/fsq-setup.ps1 | iex
 ```
 

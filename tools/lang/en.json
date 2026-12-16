@@ -68,5 +68,6 @@
   "write": "Write the configuration?",
   "yes": "yes",
   "yes_words": "y,yes",
-  "yn": "[Y/n]"
+  "yn": "[Y/n]",
+  "last_used": "last used"
 }
