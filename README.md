@@ -35,6 +35,8 @@ Read the script first if you like, it is a single plain-text file: [`tools/fsq-s
 
 Requirements: Windows 10/11 (uses the `curl.exe` that ships with Windows) and a server token.
 
+Use **one token per server** (Add server button): two servers sharing a token are rejected.
+
 ## Configuration (`Config\FlightSquad.lua`)
 
 | Key | Default | Meaning |

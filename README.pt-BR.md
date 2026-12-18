@@ -36,6 +36,8 @@ o idioma do Windows, ou escolha no menu (`Idioma`). Ele nunca atualiza sozinho: 
 
 Requisitos: Windows 10/11 (usa o `curl.exe` que já vem no Windows) e o token do servidor.
 
+Use **um token por servidor** (botão Adicionar servidor): dois servidores com o mesmo token são recusados.
+
 ## Configuração (`Config\FlightSquad.lua`)
 
 | Chave | Padrão | Significado |

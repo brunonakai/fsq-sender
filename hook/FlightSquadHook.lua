@@ -11,7 +11,7 @@
 -- Sending: curl.exe (ships with Windows 10/11) in a long-lived hidden helper, so the simulation is never blocked.
 
 local FSQ = {
-  version = "fsq-hook 0.2.14",
+  version = "fsq-hook 0.2.15",
   cfg = nil,
   seq_last = 0,
   pending = nil,       -- batch sent and not yet acknowledged { seq, events, sent_at_real }
@@ -343,7 +343,7 @@ local function send_batch(players, now_real)
     FSQ.events = {}
   end
   batch.sent_at_real = now_real
-  local payload = { seq = batch.seq, sent_at = iso_now(), status = server_status(players) }
+  local payload = { seq = batch.seq, session = FSQ.session, sent_at = iso_now(), status = server_status(players) }
   local out_players = {}
   for i, p in ipairs(players) do
     out_players[i] = { ucid = p.ucid, name = p.name, side = p.side, slot = p.slot, aircraft = p.aircraft, role = p.role }
@@ -477,6 +477,10 @@ local function handle_response(data)
     log_warn("the site rejected the batch: " .. tostring(data.error))
     if data.error == "invalid_token" or data.error == "plan_required" then
       FSQ.blocked_until = os.time() + 300  -- wait 5 min before trying again
+    elseif data.error == "token_in_use" then
+      -- another server is sending with this same token: one token per server
+      log_warn("este token esta em uso por outro servidor; registre um token para cada servidor no site")
+      FSQ.blocked_until = os.time() + 60
     end
     FSQ.pending = nil  -- batch rejected for good: do not resend
     return

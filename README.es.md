@@ -36,6 +36,8 @@ confirmas tú. Puedes leer el script antes, es un único archivo de texto: [`too
 
 Requisitos: Windows 10/11 (usa el `curl.exe` que ya incluye Windows) y el token del servidor.
 
+Usa **un token por servidor** (botón Añadir servidor): dos servidores con el mismo token son rechazados.
+
 ## Configuración (`Config\FlightSquad.lua`)
 
 | Clave | Por defecto | Significado |

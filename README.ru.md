@@ -37,6 +37,8 @@ irm https://raw.githubusercontent.com/brunonakai/fsq-sender/main/tools/fsq-setup
 
 Требования: Windows 10/11 (используется `curl.exe`, который входит в Windows) и токен сервера.
 
+Используйте **один токен на сервер** (кнопка «Добавить сервер»): два сервера с одним токеном отклоняются.
+
 ## Настройка (`Config\FlightSquad.lua`)
 
 | Ключ | По умолчанию | Значение |
