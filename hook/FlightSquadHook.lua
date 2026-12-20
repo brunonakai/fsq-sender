@@ -1,0 +1,822 @@
+-- Flight Squad: DCS server hook
+-- Install at:   Saved Games\DCS\Scripts\Hooks\FlightSquadHook.lua
+-- Configure at: Saved Games\DCS\Config\FlightSquad.lua  (see FlightSquad.example.lua)
+--
+-- What it does: every few seconds it sends the site (HTTPS, server token) the server status, the list of online players
+-- (UCID, name, side, slot, aircraft) and the match events. Pilots link their account by typing "-fsq link CODE" in the
+-- in-game chat. It never changes the match and never takes the server down: every call is protected.
+-- Slot lock: during an ATO mission on this server, anyone who has not checked in on the site, or who tries to enter a
+-- slot other than their own, is stopped from taking the aircraft (onPlayerTryChangeSlot). Fails open: with no recent
+-- rules, nothing is blocked.
+-- Sending: curl.exe (ships with Windows 10/11) in a long-lived hidden helper, so the simulation is never blocked.
+
+local FSQ = {
+  version = "fsq-hook 1.0.0",
+  cfg = nil,
+  instance = nil,      -- id of this DCS run; constant until DCS closes (the site uses it to tell two servers apart)
+  helper = nil,        -- id of the current sender helper; changes whenever the helper is restarted
+  seq_last = 0,
+  pending = nil,       -- batch sent and not yet acknowledged { seq, events, sent_at_real }
+  events = {},         -- new events not yet sent
+  last_flush = -1000,
+  unit_types = nil,    -- unitId -> aircraft type (built on demand, per mission)
+  unit_types_mission = nil,
+  out_dir = nil,
+  slot_rules = nil,    -- slot rules received from the site { at, lock, by_ucid = { ucid = { [normalized] = callsign } } }
+  unit_names = nil,    -- unitId -> { normalized unit names } (per mission)
+  unit_names_mission = nil,
+  last_deny = {},      -- playerId -> os.time() of the last block notice
+  refuel_mission = nil,        -- mission in which the refueling listener is already installed
+  refuel_state = "server",     -- DCS Lua state that hosts the mission scripting environment
+  last_refuel = {},            -- ucid -> real time of the last refueling contact
+  last_refuel_poll = -1000,
+  refuel_warn_at = -1000,
+}
+
+local MAX_EVENTS = 400
+local RESPONSE_TIMEOUT = 40  -- real seconds without a reply: resend the same batch
+
+local function log_info(msg) pcall(function() log.write("FLIGHTSQUAD", log.INFO, tostring(msg)) end) end
+local function log_warn(msg) pcall(function() log.write("FLIGHTSQUAD", log.WARNING, tostring(msg)) end) end
+
+local function iso_now() return os.date("!%Y-%m-%dT%H:%M:%SZ") end
+
+-- Only the DCS that hosts the server may send. A PC that is just a client (or sitting in the menu) does nothing.
+-- DCS.isServer() is true on a dedicated server and while hosting; if DCS cannot answer, behave as a host (fail open).
+local function is_host()
+  if type(DCS) ~= "table" or type(DCS.isServer) ~= "function" then return true end
+  local ok, res = pcall(DCS.isServer)
+  if not ok then return true end
+  return res ~= false
+end
+
+-- Configuration ------------------------------------------------------------------------------------------------
+local function load_config()
+  local path = lfs.writedir() .. "Config\\FlightSquad.lua"
+  local chunk = loadfile(path)
+  if not chunk then return nil, "config file not found: " .. path end
+  local ok, cfg = pcall(chunk)
+  if not ok or type(cfg) ~= "table" then return nil, "invalid config" end
+  if type(cfg.token) ~= "string" or not cfg.token:match("^fsq_%x+$") then return nil, "missing or invalid token" end
+  cfg.url = cfg.url or "https://flightsquad.net/api/public/dcs/ingest"
+  if not cfg.url:match("^https://") then return nil, "the URL must be https" end
+  cfg.interval = math.max(10, tonumber(cfg.interval) or 15)
+  if cfg.skip_server_player == nil then cfg.skip_server_player = true end
+  if cfg.slot_lock == nil then cfg.slot_lock = true end
+  if cfg.hide_commands == nil then cfg.hide_commands = true end   -- keep -fsq commands (and link codes) out of the public chat
+  local ex = {}
+  for _, u in ipairs(type(cfg.slot_lock_exempt) == "table" and cfg.slot_lock_exempt or {}) do ex[tostring(u)] = true end
+  cfg.slot_lock_exempt = ex
+  -- chat language: "auto" (default) = each pilot's language on the site, English for unlinked/unknown pilots; "pt" | "en" | "es" | "ru" = always that one
+  cfg.language = tostring(cfg.language or "auto"):lower()
+  if not (cfg.language == "auto" or cfg.language == "pt" or cfg.language == "en" or cfg.language == "es" or cfg.language == "ru") then
+    log_warn("language invalida em FlightSquad.lua (" .. cfg.language .. "), usando auto")
+    cfg.language = "auto"
+  end
+  return cfg
+end
+
+-- Work folder (request body, response and the header file that holds the token) -------------------------------------------
+local function ensure_dir()
+  local base = lfs.writedir() .. "Logs\\FlightSquad\\"
+  lfs.mkdir(lfs.writedir() .. "Logs")
+  lfs.mkdir(base)
+  FSQ.out_dir = base
+  local f = io.open(base .. "header.txt", "w")
+  if f then
+    f:write("Authorization: Bearer " .. FSQ.cfg.token .. "\nContent-Type: application/json\n")
+    f:close()
+  end
+end
+
+-- Aircraft and role of a slot: the player's slot is the unit id in the mission ("123", or "123_2" for multicrew).
+-- Role: air (plane/helicopter), ground (Combined Arms vehicle), commander (commander/observer/JTAC: slot without a
+-- numeric id) or nil (spectator, no slot). A unit the hook cannot find in the mission gets no role (the site treats it as air).
+local ROLE_KINDS = { plane = "air", helicopter = "air", vehicle = "ground" }
+
+local function build_unit_types()
+  local types, roles = {}, {}
+  local ok, mission = pcall(DCS.getCurrentMission)
+  if ok and mission and mission.mission and mission.mission.coalition then
+    for _, coal in pairs(mission.mission.coalition) do
+      for _, country in pairs(coal.country or {}) do
+        for kind, role in pairs(ROLE_KINDS) do
+          for _, group in pairs((country[kind] or {}).group or {}) do
+            for _, unit in pairs(group.units or {}) do
+              if unit.unitId then
+                local id = tonumber(unit.unitId)
+                types[id] = unit.type
+                roles[id] = role
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  return types, roles
+end
+
+local function load_unit_types()
+  local ok, name = pcall(DCS.getMissionName)
+  name = ok and name or ""
+  if FSQ.unit_types == nil or FSQ.unit_types_mission ~= name then
+    FSQ.unit_types, FSQ.unit_roles = build_unit_types()
+    FSQ.unit_types_mission = name
+  end
+end
+
+local function aircraft_of(slot)
+  if not slot or slot == "" then return "" end
+  load_unit_types()
+  local id = tonumber(tostring(slot):match("^(%d+)"))
+  return (id and FSQ.unit_types[id]) or ""
+end
+
+local function role_of(slot)
+  if not slot or slot == "" then return nil end
+  local id = tonumber(tostring(slot):match("^(%d+)"))
+  if not id then return "commander" end
+  load_unit_types()
+  return FSQ.unit_roles[id]
+end
+
+-- Unit names, matched against the ATO callsign ignoring case, spaces and symbols ("Viper 1-1" = "Viper11") ---
+local function norm(text) return (tostring(text or ""):lower():gsub("[^%w]", "")) end
+
+local function build_unit_names()
+  local map = {}
+  local ok, mission = pcall(DCS.getCurrentMission)
+  if ok and mission and mission.mission and mission.mission.coalition then
+    for _, coal in pairs(mission.mission.coalition) do
+      for _, country in pairs(coal.country or {}) do
+        for _, kind in ipairs({ "plane", "helicopter" }) do
+          for _, group in pairs((country[kind] or {}).group or {}) do
+            for _, unit in pairs(group.units or {}) do
+              if unit.unitId then
+                local names = {}
+                if unit.name then names[norm(unit.name)] = true end
+                local cs = unit.callsign
+                if type(cs) == "table" and cs.name then names[norm(cs.name)] = true
+                elseif type(cs) == "string" then names[norm(cs)] = true end
+                map[tonumber(unit.unitId)] = names
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  return map
+end
+
+local function names_of_unit(id)
+  local ok, name = pcall(DCS.getMissionName)
+  name = ok and name or ""
+  if FSQ.unit_names == nil or FSQ.unit_names_mission ~= name then
+    FSQ.unit_names = build_unit_names()
+    FSQ.unit_names_mission = name
+  end
+  return FSQ.unit_names[id] or {}
+end
+
+-- Online players ---------------------------------------------------------------------------------------------
+local function info(id, key)
+  local ok, v = pcall(net.get_player_info, id, key)
+  if ok then return v end
+  return nil
+end
+
+local function snapshot_players()
+  local list = {}
+  local ok, ids = pcall(net.get_player_list)
+  if not ok or type(ids) ~= "table" then return list end
+  local server_id = nil
+  if FSQ.cfg.skip_server_player then
+    local ok2, sid = pcall(net.get_server_id)
+    if ok2 then server_id = sid end
+  end
+  for _, id in ipairs(ids) do
+    local ucid = info(id, "ucid")
+    if ucid and ucid ~= "" and id ~= server_id then
+      local slot = info(id, "slot")
+      slot = (slot and slot ~= "") and tostring(slot) or nil
+      list[#list + 1] = {
+        ucid = ucid,
+        name = info(id, "name") or "",
+        side = info(id, "side") or 0,
+        slot = slot or "",
+        aircraft = aircraft_of(slot),
+        role = role_of(slot),
+        _id = id,
+      }
+    end
+  end
+  return list
+end
+
+local function server_status(players)
+  local mission, theater = "", ""
+  pcall(function() mission = DCS.getMissionName() or "" end)
+  pcall(function()
+    local m = DCS.getCurrentMission()
+    theater = (m and m.mission and m.mission.theatre) or ""
+  end)
+  local paused = false
+  pcall(function() paused = DCS.getPause() and true or false end)
+  return { mission = mission, theater = theater, paused = paused, version = FSQ.version }
+end
+
+
+-- Mission time of day and sunrise/sunset --------------------------------------------------------------------
+-- The mission clock is the map's local time. The positions and time zones below are approximate (error up to about 1 h).
+local THEATERS = {
+  Caucasus = { 42.0, 43.0, 4 }, PersianGulf = { 25.5, 55.5, 4 }, Nevada = { 36.5, -115.5, -8 },
+  Normandy = { 49.5, 0.0, 1 }, TheChannel = { 51.0, 1.5, 1 }, Syria = { 34.5, 37.0, 3 },
+  MarianaIslands = { 14.5, 145.0, 10 }, SouthAtlantic = { -51.5, -59.0, -3 }, Sinai = { 30.0, 33.0, 2 },
+  Kola = { 68.5, 33.0, 3 }, Afghanistan = { 34.0, 66.0, 4.5 }, Iraq = { 33.0, 44.0, 3 }, GermanyCW = { 50.5, 10.0, 1 },
+}
+local MONTH_DAYS = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 }
+
+local function day_of_year(year, month, day)
+  local n = day
+  for m = 1, month - 1 do
+    n = n + MONTH_DAYS[m]
+    if m == 2 and (year % 4 == 0 and (year % 100 ~= 0 or year % 400 == 0)) then n = n + 1 end
+  end
+  return n
+end
+
+-- Sunrise and sunset in seconds of the map's local clock (sunset is always greater than sunrise and may exceed 86400).
+local function sun_times(lat, lon, tz, yday)
+  local rad = math.pi / 180
+  local g = 2 * math.pi / 365 * (yday - 1)
+  local eq = 229.18 * (0.000075 + 0.001868 * math.cos(g) - 0.032077 * math.sin(g) - 0.014615 * math.cos(2 * g) - 0.040849 * math.sin(2 * g))
+  local decl = 0.006918 - 0.399912 * math.cos(g) + 0.070257 * math.sin(g) - 0.006758 * math.cos(2 * g)
+    + 0.000907 * math.sin(2 * g) - 0.002697 * math.cos(3 * g) + 0.00148 * math.sin(3 * g)
+  local c = math.cos(90.833 * rad) / (math.cos(lat * rad) * math.cos(decl)) - math.tan(lat * rad) * math.tan(decl)
+  if c >= 1 then return 0, 0 end           -- night all day
+  if c <= -1 then return 0, 86400 end      -- day all day
+  local ha = math.acos(c) / rad
+  local rise = ((720 - 4 * (lon + ha) - eq + tz * 60) * 60) % 86400
+  local set = ((720 - 4 * (lon - ha) - eq + tz * 60) * 60) % 86400
+  if set <= rise then set = set + 86400 end
+  return math.floor(rise), math.floor(set)
+end
+
+-- { tod, sunrise, sunset } of the mission right now; nil if DCS does not report the clock (the site then does not classify the flight).
+local function day_info()
+  local ok, res = pcall(function()
+    local m = DCS.getCurrentMission()
+    local ms = m and m.mission
+    if not ms or not ms.start_time or type(ms.date) ~= "table" then return nil end
+    local t = ms.start_time + (DCS.getModelTime and DCS.getModelTime() or 0)
+    local d = math.floor(t / 86400)
+    local yday = day_of_year(ms.date.Year, ms.date.Month, ms.date.Day) + d
+    local out = { tod = math.floor(t % 86400) }
+    local th = THEATERS[tostring(ms.theatre)]
+    if th then out.sunrise, out.sunset = sun_times(th[1], th[2], th[3], ((yday - 1) % 365) + 1) end
+    return out
+  end)
+  return ok and res or nil
+end
+
+-- Events -------------------------------------------------------------------------------------------------------
+local function push_event(ev)
+  ev.t = ev.t or iso_now()
+  FSQ.events[#FSQ.events + 1] = ev
+  if #FSQ.events > MAX_EVENTS then table.remove(FSQ.events, 1) end
+end
+
+local function ucid_of_player(id) return id and info(id, "ucid") or nil end
+
+-- Sending through a long-lived helper process ---------------------------------------------------------------------
+-- Opening a process for every send (os.execute) freezes the simulation for a moment. So the hook opens a hidden
+-- PowerShell (sender.ps1) ONCE; it watches body.json and does the POST with curl.exe, while the hook only writes files.
+local SENDER_PS1 = [==[
+param([string]$Dir, [string]$Session, [string]$Url)
+$last = [datetime]::MinValue
+while ($true) {
+  $s = Get-Content -LiteralPath (Join-Path $Dir 'session.txt') -ErrorAction SilentlyContinue
+  if ($s -ne $Session) { break }
+  $body = Join-Path $Dir 'body.json'
+  if (Test-Path -LiteralPath $body) {
+    $t = (Get-Item -LiteralPath $body).LastWriteTimeUtc
+    if (((Get-Date).ToUniversalTime() - $t).TotalMinutes -gt 10) { break }  # DCS closed: the helper exits
+    if ($t -gt $last) {
+      $last = $t
+      $tmp = Join-Path $Dir 'response.tmp'
+      & curl.exe -sS --max-time 20 -X POST -H ('@' + (Join-Path $Dir 'header.txt')) --data-binary ('@' + $body) -o $tmp $Url 2> (Join-Path $Dir 'curl.log')
+      if (Test-Path -LiteralPath $tmp) { Move-Item -LiteralPath $tmp -Destination (Join-Path $Dir 'response.json') -Force }
+    }
+  }
+  Start-Sleep -Milliseconds 500
+}
+]==]
+
+local function write_file(path, text)
+  local f = io.open(path, "wb")
+  if not f then return false end
+  f:write(text)
+  f:close()
+  return true
+end
+
+local function launch_sender()
+  local dir = FSQ.out_dir
+  local trimmed = dir:gsub("\\$", "")
+  -- The helper has its own id: restarting it must NOT change FSQ.instance, or the site would see "another server".
+  FSQ.helper = tostring(os.time()) .. tostring(math.random(1000, 9999))
+  write_file(dir .. "session.txt", FSQ.helper)
+  write_file(dir .. "sender.ps1", SENDER_PS1)
+  -- launch.bat only starts the sender in another hidden process (Start-Process) and exits at once, so no cmd window stays
+  -- open (on Windows 11 with Windows Terminal it showed up minimized for as long as the sender ran).
+  local args = "-NoProfile -ExecutionPolicy Bypass -File \\\"" .. dir .. "sender.ps1\\\" -Dir \\\"" .. trimmed
+    .. "\\\" -Session " .. FSQ.helper .. " -Url \\\"" .. FSQ.cfg.url .. "\\\""
+  write_file(dir .. "launch.bat", "@echo off\r\npowershell -NoProfile -ExecutionPolicy Bypass -Command Start-Process -WindowStyle Hidden"
+    .. " -FilePath powershell -ArgumentList '" .. args .. "'\r\n")
+  local ok, code = pcall(os.execute, 'start "" /B cmd /c ""' .. dir .. 'launch.bat""')
+  FSQ.sender_launched_at = os.time()
+  log_info("send helper started ok=" .. tostring(ok) .. " code=" .. tostring(code) .. " helper=" .. FSQ.helper)
+end
+
+-- Sending ---------------------------------------------------------------------------------------------------------
+
+local function next_seq()
+  local s = os.time() * 1000
+  if s <= FSQ.seq_last then s = FSQ.seq_last + 1 end
+  FSQ.seq_last = s
+  return s
+end
+
+local function send_batch(players, now_real)
+  local batch = FSQ.pending
+  if not batch then
+    batch = { seq = next_seq(), events = FSQ.events }
+    FSQ.events = {}
+  end
+  batch.sent_at_real = now_real
+  local payload = { seq = batch.seq, session = FSQ.instance, sent_at = iso_now(), status = server_status(players) }
+  local out_players = {}
+  for i, p in ipairs(players) do
+    out_players[i] = { ucid = p.ucid, name = p.name, side = p.side, slot = p.slot, aircraft = p.aircraft, role = p.role }
+  end
+  -- empty lists are omitted (Lua would serialize {} as an object)
+  if #out_players > 0 then payload.players = out_players end
+  if #batch.events > 0 then payload.events = batch.events end
+  local ok, body = pcall(net.lua2json, payload)
+  if not ok then log_warn("failed to build the JSON: " .. tostring(body)); return end
+  local dir = FSQ.out_dir
+  os.remove(dir .. "response.json")
+  FSQ.pending = batch
+  -- write to a temp file and rename: the helper never reads a half-written body.json
+  local tmp = dir .. "body.tmp"
+  if not write_file(tmp, body) then log_warn("could not write the batch"); FSQ.pending = nil; return end
+  os.remove(dir .. "body.json")
+  if not os.rename(tmp, dir .. "body.json") then log_warn("could not rename the batch") end
+end
+
+-- Chat messages in 4 languages ---------------------------------------------------------------------------------
+local MSG = {
+  pt = {
+    linked     = "Flight Squad: sua conta DCS está vinculada ao piloto %s.",
+    not_linked = "Flight Squad: sua conta DCS NÃO está vinculada. Gere um código no site (Configurações > FSQ Sender > Vincular conta DCS) e digite -fsq link CODIGO.",
+    unlinked   = "Flight Squad: conta DCS desvinculada.",
+    unlink_none = "Flight Squad: sua conta DCS não estava vinculada.",
+    link_ok    = "Conta vinculada ao piloto %s. Bons voos!",
+    ucid_taken = "Este DCS já está vinculado a outro piloto do site.",
+    bad_code   = "Código inválido ou expirado. Gere um novo em Configurações > FSQ Sender > Vincular conta DCS.",
+    help       = "Flight Squad: -fsq link CODIGO (vincula sua conta DCS ao site), -fsq status (vê o vínculo), -fsq unlink (desvincula).",
+    unknown_cmd = "Flight Squad: comando não reconhecido. Digite -fsq help.",
+    outdated   = "Flight Squad (aviso para administradores): o FSQ Sender deste servidor está desatualizado (instalado %s, atual %s). Atualize o hook.",
+    dup_token   = "Flight Squad (aviso para administradores): este servidor usa um token que outro servidor já está usando, e os dados dele NÃO estão sendo enviados. No site, em Configurações > FSQ Sender, gere um token novo para este servidor; depois rode irm https://flightsquad.net/fsq | iex para colar o token e reinicie o DCS.",
+    no_checkin = "Flight Squad: missão ATO em andamento. Faça check-in na sua vaga no site (e vincule sua conta com -fsq link) para entrar.",
+    your_slot  = "Flight Squad: sua vaga no ATO é %s. Entre nela.",
+  },
+  en = {
+    linked     = "Flight Squad: your DCS account is linked to pilot %s.",
+    not_linked = "Flight Squad: your DCS account is NOT linked. Generate a code on the site (Settings > FSQ Sender > Link DCS account) and type -fsq link CODE.",
+    unlinked   = "Flight Squad: DCS account unlinked.",
+    unlink_none = "Flight Squad: your DCS account was not linked.",
+    link_ok    = "Account linked to pilot %s. Good flights!",
+    ucid_taken = "This DCS account is already linked to another pilot on the site.",
+    bad_code   = "Invalid or expired code. Generate a new one in Settings > FSQ Sender > Link DCS account.",
+    help       = "Flight Squad: -fsq link CODE (links your DCS account to the site), -fsq status (shows the link), -fsq unlink (removes it).",
+    unknown_cmd = "Flight Squad: unknown command. Type -fsq help.",
+    outdated   = "Flight Squad (notice for administrators): this server's FSQ Sender is out of date (installed %s, current %s). Update the hook.",
+    dup_token   = "Flight Squad (notice for administrators): this server uses a token that another server is already using, and its data is NOT being sent. On the site, in Settings > FSQ Sender, create a new token for this server; then run irm https://flightsquad.net/fsq | iex to paste the token and restart DCS.",
+    no_checkin = "Flight Squad: ATO mission in progress. Check in to your slot on the site (and link your account with -fsq link) to join.",
+    your_slot  = "Flight Squad: your slot in the ATO is %s. Join it.",
+  },
+  es = {
+    linked     = "Flight Squad: tu cuenta DCS está vinculada al piloto %s.",
+    not_linked = "Flight Squad: tu cuenta DCS NO está vinculada. Genera un código en el sitio (Configuración > FSQ Sender > Vincular cuenta DCS) y escribe -fsq link CODIGO.",
+    unlinked   = "Flight Squad: cuenta DCS desvinculada.",
+    unlink_none = "Flight Squad: tu cuenta DCS no estaba vinculada.",
+    link_ok    = "Cuenta vinculada al piloto %s. ¡Buenos vuelos!",
+    ucid_taken = "Esta cuenta DCS ya está vinculada a otro piloto del sitio.",
+    bad_code   = "Código no válido o caducado. Genera uno nuevo en Configuración > FSQ Sender > Vincular cuenta DCS.",
+    help       = "Flight Squad: -fsq link CODIGO (vincula tu cuenta DCS al sitio), -fsq status (ve el vínculo), -fsq unlink (lo quita).",
+    unknown_cmd = "Flight Squad: comando no reconocido. Escribe -fsq help.",
+    outdated   = "Flight Squad (aviso para administradores): el FSQ Sender de este servidor está desactualizado (instalado %s, actual %s). Actualiza el hook.",
+    dup_token   = "Flight Squad (aviso para administradores): este servidor usa un token que otro servidor ya está usando, y sus datos NO se están enviando. En el sitio, en Configuración > FSQ Sender, crea un token nuevo para este servidor; luego ejecuta irm https://flightsquad.net/fsq | iex para pegar el token y reinicia DCS.",
+    no_checkin = "Flight Squad: misión ATO en curso. Haz check-in en tu plaza en el sitio (y vincula tu cuenta con -fsq link) para entrar.",
+    your_slot  = "Flight Squad: tu plaza en el ATO es %s. Entra en ella.",
+  },
+  ru = {
+    linked     = "Flight Squad: ваш аккаунт DCS привязан к пилоту %s.",
+    not_linked = "Flight Squad: ваш аккаунт DCS НЕ привязан. Создайте код на сайте (Настройки > FSQ Sender > Привязать аккаунт DCS) и введите -fsq link КОД.",
+    unlinked   = "Flight Squad: аккаунт DCS отвязан.",
+    unlink_none = "Flight Squad: ваш аккаунт DCS не был привязан.",
+    link_ok    = "Аккаунт привязан к пилоту %s. Удачных полётов!",
+    ucid_taken = "Этот аккаунт DCS уже привязан к другому пилоту на сайте.",
+    bad_code   = "Неверный или просроченный код. Создайте новый в Настройки > FSQ Sender > Привязать аккаунт DCS.",
+    help       = "Flight Squad: -fsq link КОД (привязать аккаунт DCS к сайту), -fsq status (показать привязку), -fsq unlink (отвязать).",
+    unknown_cmd = "Flight Squad: неизвестная команда. Введите -fsq help.",
+    outdated   = "Flight Squad (уведомление для администраторов): FSQ Sender этого сервера устарел (установлен %s, актуален %s). Обновите хук.",
+    dup_token   = "Flight Squad (уведомление для администраторов): этот сервер использует токен, который уже использует другой сервер, и его данные НЕ отправляются. На сайте в Настройки > FSQ Sender создайте новый токен для этого сервера, затем запустите irm https://flightsquad.net/fsq | iex, чтобы вставить токен, и перезапустите DCS.",
+    no_checkin = "Flight Squad: идёт миссия ATO. Отметьтесь на своём слоте на сайте (и привяжите аккаунт командой -fsq link), чтобы войти.",
+    your_slot  = "Flight Squad: ваш слот в ATO — %s. Займите его.",
+  },
+}
+
+local LANGS = { pt = true, en = true, es = true, ru = true }
+FSQ.lang_by_ucid = FSQ.lang_by_ucid or {}   -- ucid -> language reported by the site (links and slots)
+local function note_lang(ucid, lang)
+  if ucid and LANGS[lang] then FSQ.lang_by_ucid[ucid] = lang end
+end
+local function lang_of(ucid)
+  local cl = FSQ.cfg and FSQ.cfg.language or "auto"
+  if cl ~= "auto" then return cl end
+  return FSQ.lang_by_ucid[ucid] or "en"
+end
+local function msg(ucid, key, ...)
+  local t = MSG[lang_of(ucid)] or MSG.en
+  return string.format(t[key] or MSG.en[key], ...)
+end
+
+local function tell(player_id, text)
+  pcall(net.send_chat_to, "[Flight Squad] " .. text, player_id)
+end
+
+local function player_id_of_ucid(ucid)
+  local ok, ids = pcall(net.get_player_list)
+  if ok and type(ids) == "table" then
+    for _, id in ipairs(ids) do if info(id, "ucid") == ucid then return id end end
+  end
+  return nil
+end
+
+local function read_response()
+  local f = io.open(FSQ.out_dir .. "response.json", "rb")
+  if not f then return nil end
+  local text = f:read("*a")
+  f:close()
+  if not text or text == "" then return nil end
+  local ok, data = pcall(net.json2lua, text)
+  if not ok or type(data) ~= "table" then return nil end
+  return data
+end
+
+-- Slot rules from the site (part of every reply). Without a "slots" field there are no rules: nothing is blocked.
+local RULES_MAX_AGE = 120
+local function store_slot_rules(rules)
+  if type(rules) ~= "table" then FSQ.slot_rules = nil; return end
+  local by_ucid = {}
+  for _, e in ipairs(type(rules.slots) == "table" and rules.slots or {}) do
+    if type(e) == "table" and e.ucid and e.callsign then
+      note_lang(e.ucid, e.lang)
+      by_ucid[e.ucid] = by_ucid[e.ucid] or {}
+      by_ucid[e.ucid][norm(e.callsign)] = tostring(e.callsign)
+    end
+  end
+  FSQ.slot_rules = { at = os.time(), lock = rules.lock and true or false, by_ucid = by_ucid }
+end
+
+FSQ.dup_told = FSQ.dup_told or {}   -- ucid -> time of the last "duplicate token" notice
+FSQ.status_asked = FSQ.status_asked or {}   -- ucid -> true while a typed -fsq status waits for its answer
+FSQ.dup_hits = FSQ.dup_hits or 0     -- consecutive token_in_use refusals (a quick DCS restart gives only one)
+
+local function handle_response(data)
+  if data.error then
+    log_warn("the site rejected the batch: " .. tostring(data.error))
+    if data.error == "invalid_token" or data.error == "plan_required" then
+      FSQ.blocked_until = os.time() + 300  -- wait 5 min before trying again
+    elseif data.error == "token_in_use" then
+      -- another server is sending with this same token: one token per server
+      log_warn("este token esta em uso por outro servidor; registre um token para cada servidor no site")
+      FSQ.blocked_until = os.time() + 60
+      if FSQ.pending then FSQ.pending.retry = true end  -- the old response.json must not be read again after the wait
+      -- from the 2nd refusal in a row (a quick DCS restart gives only one) the site's list of administrators in this batch is told,
+      -- at most once every 10 minutes each
+      FSQ.dup_hits = FSQ.dup_hits + 1
+      for _, ucid in ipairs(FSQ.dup_hits >= 2 and type(data.notify) == "table" and data.notify or {}) do
+        if type(ucid) == "string" and (FSQ.status_asked[ucid] or os.time() - (FSQ.dup_told[ucid] or -1000000) > 600) then
+          local pid = player_id_of_ucid(ucid)
+          if pid then
+            FSQ.dup_told[ucid] = os.time()
+            FSQ.status_asked[ucid] = nil
+            tell(pid, msg(ucid, "dup_token"))
+          end
+        end
+      end
+      return  -- keep the batch (and the chat commands in it): it is sent again after the wait
+    end
+    FSQ.pending = nil  -- batch rejected for good: do not resend
+    return
+  end
+  FSQ.pending = nil
+  FSQ.blocked_until = nil
+  FSQ.dup_hits = 0
+  store_slot_rules(data.slots)
+  for _, r in ipairs(data.links or {}) do
+    note_lang(r.ucid, r.lang)
+    local pid = player_id_of_ucid(r.ucid)
+    if pid then
+      if r.kind == "status" then
+        FSQ.status_asked[r.ucid] = nil
+        if r.linked then tell(pid, msg(r.ucid, "linked", tostring(r.pilot or "")))
+        else tell(pid, msg(r.ucid, "not_linked")) end
+        -- the site only sets outdated for pilots who administer the squadron that owns this server
+        if r.outdated and r.latest then
+          tell(pid, msg(r.ucid, "outdated", (FSQ.version:match("(%d+%.%d+%.%d+)") or FSQ.version), tostring(r.latest)))
+        end
+      elseif r.kind == "unlink" then
+        if r.ok then tell(pid, msg(r.ucid, "unlinked"))
+        else tell(pid, msg(r.ucid, "unlink_none")) end
+      elseif r.ok then
+        tell(pid, msg(r.ucid, "link_ok", tostring(r.pilot or "")))
+      elseif r.reason == "ucid_taken" then
+        tell(pid, msg(r.ucid, "ucid_taken"))
+      else
+        tell(pid, msg(r.ucid, "bad_code"))
+      end
+    end
+  end
+end
+
+-- Air-to-air refueling ---------------------------------------------------------------------------------------------
+-- The server does not tell the hook about refueling; the event only exists inside the mission. The hook installs ONE
+-- listener in the mission scripting environment (net.dostring_in) that only notes the name of a pilot who started
+-- refueling IN FLIGHT; the hook reads that list every few seconds. The listener writes no files and opens no connections.
+local SEP = string.char(31)
+local REFUEL_INSTALL = [==[
+if fsq_refuel_ready then return 'ok' end
+if not world or not world.addEventHandler then return 'sem world' end
+fsq_refuel = { q = {} }
+local h = {}
+function h:onEvent(e)
+  pcall(function()
+    if e.id == world.event.S_EVENT_REFUELING and e.initiator and e.initiator:inAir() then
+      local n = e.initiator:getPlayerName()
+      if n and n ~= '' and #fsq_refuel.q < 50 then fsq_refuel.q[#fsq_refuel.q + 1] = n end
+    end
+  end)
+end
+world.addEventHandler(h)
+fsq_refuel_ready = true
+return 'ok'
+]==]
+local REFUEL_TAKE = "local q = fsq_refuel and fsq_refuel.q or {}; if fsq_refuel then fsq_refuel.q = {} end; return table.concat(q, string.char(31))"
+
+local function install_refuel_listener()
+  local mission = ""
+  pcall(function() mission = DCS.getMissionName() or "" end)
+  if FSQ.refuel_mission == mission then return end
+  -- on a server the mission scripting environment is "server"; "mission" is the local client's
+  local tried = {}
+  for _, state in ipairs({ "server", "mission" }) do
+    local ok, res, good = pcall(net.dostring_in, state, REFUEL_INSTALL)
+    -- dostring_in does not raise when the code fails: it returns the error text and good = false
+    if ok and good ~= false and res == "ok" then
+      FSQ.refuel_mission = mission
+      FSQ.refuel_state = state
+      log_info("ouvinte de reabastecimento instalado na missão " .. mission .. " (ambiente " .. state .. ")")
+      return
+    end
+    tried[#tried + 1] = state .. ": ok=" .. tostring(ok) .. " good=" .. tostring(good) .. " res=" .. tostring(res)
+  end
+  if os.time() - FSQ.refuel_warn_at > 60 then   -- tries again on the next cycle; the warning is not repeated every 5 s
+    FSQ.refuel_warn_at = os.time()
+    log_warn("ouvinte de reabastecimento ainda não instalado (tenta de novo): " .. table.concat(tried, " | "))
+  end
+end
+
+local function ucid_of_name(name)
+  for _, id in ipairs(net.get_player_list() or {}) do
+    if info(id, "name") == name then return ucid_of_player(id) end
+  end
+end
+
+local REFUEL_GAP = 600   -- seconds without contact before a new refueling counts
+local function poll_refuel(now_real)
+  if now_real - FSQ.last_refuel_poll < 5 then return end
+  FSQ.last_refuel_poll = now_real
+  install_refuel_listener()
+  if FSQ.refuel_mission == nil then return end
+  local ok, res, good = pcall(net.dostring_in, FSQ.refuel_state, REFUEL_TAKE)
+  if (not ok or good == false) and not FSQ.refuel_warned then
+    FSQ.refuel_warned = true
+    log_warn("leitura do reabastecimento falhou: ok=" .. tostring(ok) .. " good=" .. tostring(good) .. " res=" .. tostring(res))
+  end
+  if not ok or type(res) ~= "string" or res == "" then return end
+  for name in (res .. SEP):gmatch("(.-)" .. SEP) do
+    local ucid = name ~= "" and ucid_of_name(name) or nil
+    if ucid and ucid ~= "" and now_real - (FSQ.last_refuel[ucid] or -100000) > REFUEL_GAP then   -- 10 min without contact ends a refueling
+      FSQ.last_refuel[ucid] = now_real
+      push_event({ type = "refuel", ucid = ucid })
+      log_info("reabastecimento em voo contado: " .. name)
+    elseif ucid and ucid ~= "" then
+      FSQ.last_refuel[ucid] = now_real   -- sliding window: every contact postpones the end of the refueling
+    elseif not ucid or ucid == "" then
+      log_info("reabastecimento sem piloto conhecido: " .. name)
+    end
+  end
+end
+
+local function step(now_real)
+  if not is_host() then return end
+  poll_refuel(now_real)
+  if FSQ.blocked_until and os.time() < FSQ.blocked_until then return end
+  if FSQ.pending and FSQ.pending.retry then
+    FSQ.pending.retry = nil
+    -- the batch was refused before the site read it (token_in_use), so it is safe to add what happened meanwhile: a pilot who
+    -- typed -fsq status or joined during the refusal is then in the batch the site sees (and can be told about the refusal)
+    if #FSQ.events > 0 then
+      for _, e in ipairs(FSQ.events) do FSQ.pending.events[#FSQ.pending.events + 1] = e end
+      FSQ.events = {}
+    end
+    FSQ.last_flush = now_real
+    send_batch(snapshot_players(), now_real)
+    return
+  end
+  if FSQ.pending then
+    local data = read_response()
+    if data then
+      handle_response(data)
+    elseif now_real - FSQ.pending.sent_at_real > RESPONSE_TIMEOUT then
+      log_warn("sem resposta do site; reenviando o mesmo lote")
+      if os.time() - (FSQ.sender_launched_at or 0) > 120 then launch_sender() end  -- auxiliar parou: inicia outro
+      send_batch(snapshot_players(), now_real)
+      FSQ.last_flush = now_real
+    end
+    return
+  end
+  if now_real - FSQ.last_flush >= FSQ.cfg.interval then
+    FSQ.last_flush = now_real
+    send_batch(snapshot_players(), now_real)
+  end
+end
+
+-- DCS callbacks -----------------------------------------------------------------------------------------------
+local cb = {}
+
+local function guarded(fn)
+  return function(...)
+    if not FSQ.cfg or not is_host() then return end
+    local ok, err = pcall(fn, ...)
+    if not ok then log_warn("erro: " .. tostring(err)) end
+  end
+end
+
+cb.onSimulationFrame = guarded(function() step(DCS.getRealTime()) end)
+
+-- In-game chat commands (prefix -fsq, case-insensitive):
+--   -fsq link CODIGO | -fsq status | -fsq unlink | -fsq help
+local function handle_chat(message, from, source)
+  if type(message) ~= "string" then return end
+  local cmd, arg = message:lower():match("^%s*%-fsq%s+(%a+)%s*(%w*)%s*$")
+  if not cmd then return end
+  -- A dedicated server calls onPlayerTrySendChat, other setups onChatMessage, and some both: answer each message once.
+  local key = tostring(from) .. "|" .. message
+  local now = os.time()
+  local last = FSQ.last_chat
+  if last and last.key == key and last.source ~= source and now - last.at <= 2 then return end
+  FSQ.last_chat = { key = key, at = now, source = source }
+  local pid = from
+  local ucid = ucid_of_player(from)
+  if cmd == "help" then
+    tell(pid, msg(ucid, "help"))
+    return
+  end
+  if not ucid or ucid == "" then log_warn("chat -fsq sem UCID para o jogador " .. tostring(from)); return end
+  if cmd == "link" and arg ~= "" then
+    push_event({ type = "link", ucid = ucid, name = info(from, "name") or "", code = arg:upper() })
+  elseif cmd == "status" then
+    FSQ.status_asked[ucid] = true   -- an explicit -fsq status always gets the duplicate-token notice, even inside the 10 min window
+    push_event({ type = "status", ucid = ucid })
+  elseif cmd == "unlink" then
+    push_event({ type = "unlink", ucid = ucid })
+  else
+    tell(pid, msg(ucid, "unknown_cmd"))
+    return
+  end
+  FSQ.last_flush = -1000   -- send now, without waiting for the cycle
+end
+cb.onChatMessage = guarded(function(message, from) handle_chat(message, from, "chat") end)
+
+-- Dedicated servers report chat through onPlayerTrySendChat(player, message, all). The -fsq commands are answered and, with
+-- hide_commands on (default), dropped by returning "" so other players never see the link code. Any other message returns
+-- nil: it and the other hooks (bots, moderation) are left alone.
+cb.onPlayerTrySendChat = function(player_id, message, all)
+  if FSQ.cfg and is_host() then
+    local ok, err = pcall(handle_chat, message, player_id, "try")
+    if not ok then log_warn("erro no chat: " .. tostring(err)) end
+    if FSQ.cfg.hide_commands and type(message) == "string" and message:lower():match("^%s*%-fsq%f[%A]") then
+      return ""
+    end
+  end
+end
+
+-- On joining the server the pilot gets, without typing anything, the same notice as -fsq status (linked or not).
+cb.onPlayerStart = guarded(function(player_id)
+  local ucid = ucid_of_player(player_id)
+  if not ucid or ucid == "" then return end
+  push_event({ type = "status", ucid = ucid })
+  FSQ.last_flush = -1000
+end)
+
+-- Slot lock: aircraft and Combined Arms (vehicles, commander) are locked during an ATO with the lock; spectators pass. Any doubt lets the player through.
+local function deny(player_id, text)
+  local now = os.time()
+  if (FSQ.last_deny[player_id] or 0) + 5 <= now then
+    FSQ.last_deny[player_id] = now
+    tell(player_id, text)
+  end
+  return false
+end
+
+local function try_change_slot(player_id, side, slot_id)
+  if not FSQ.cfg.slot_lock then return end
+  local rules = FSQ.slot_rules
+  if not rules or not rules.lock or os.time() - rules.at > RULES_MAX_AGE then return end
+  if slot_id == nil or tostring(slot_id) == "" then return end   -- spectators are never blocked
+  local role = role_of(slot_id)
+  if role == nil then return end   -- unknown slot: fail open
+  -- Aircraft AND Combined Arms (vehicles, commander, observer) are locked while the ATO has the lock on.
+  local unit_id = tonumber(tostring(slot_id):match("^(%d+)"))
+  local ucid = info(player_id, "ucid")
+  if not ucid or ucid == "" or FSQ.cfg.slot_lock_exempt[ucid] then return end
+  local mine = rules.by_ucid[ucid]
+  if not mine then
+    log_info("vaga barrada: sem check-in para o UCID do jogador " .. tostring(player_id))
+    return deny(player_id, msg(ucid, "no_checkin"))
+  end
+  local seen = {}
+  for n in pairs(unit_id and names_of_unit(unit_id) or {}) do
+    seen[#seen + 1] = n
+    if mine[n] then return end
+  end
+  log_info("vaga barrada: slot " .. tostring(slot_id) .. " nomes da unidade [" .. table.concat(seen, ",") .. "]")
+  local callsigns = {}
+  for _, cs in pairs(mine) do callsigns[#callsigns + 1] = cs end
+  return deny(player_id, msg(ucid, "your_slot", table.concat(callsigns, ", ")))
+end
+
+-- Does not use guarded: the return value (false = block) must reach DCS. An error lets the player through.
+cb.onPlayerTryChangeSlot = function(player_id, side, slot_id)
+  if not FSQ.cfg or not is_host() then return end
+  local ok, res = pcall(try_change_slot, player_id, side, slot_id)
+  if not ok then log_warn("erro no bloqueio de vaga: " .. tostring(res)); return end
+  return res
+end
+
+-- Game events carry the mission time of day (tod, sunrise, sunset): on takeoff it opens the flight; on the other
+-- events it lets the site classify flights that start in the air (air start) as day or night.
+local function with_day(ev)
+  local di = day_info()
+  if di then ev.tod, ev.sunrise, ev.sunset = di.tod, di.sunrise, di.sunset end
+  return ev
+end
+
+cb.onGameEvent = guarded(function(name, a1, a2, a3, a4, a5, a6, a7)
+  if name == "takeoff" or name == "landing" then
+    push_event(with_day({ type = name, ucid = ucid_of_player(a1), airdrome = a3 }))
+  elseif name == "kill" then
+    push_event(with_day({ type = "kill", ucid = ucid_of_player(a1), killer_type = a2, killer_side = a3, victim_ucid = ucid_of_player(a4),
+                          victim_type = a5, victim_side = a6, weapon = a7 }))
+  elseif name == "crash" or name == "eject" or name == "pilot_death" or name == "self_kill" then
+    push_event(with_day({ type = name, ucid = ucid_of_player(a1) }))
+  end
+end)
+
+cb.onMissionLoadEnd = guarded(function() FSQ.unit_types = nil; FSQ.refuel_mission = nil; FSQ.refuel_warned = nil end)
+
+local function start()
+  local cfg, err = load_config()
+  if not cfg then
+    log_warn("hook desativado: " .. tostring(err))
+    return
+  end
+  FSQ.cfg = cfg
+  FSQ.instance = tostring(os.time()) .. tostring(math.random(1000, 9999))
+  ensure_dir()
+  launch_sender()
+  log_info("hook ativo, enviando para " .. cfg.url .. " a cada " .. cfg.interval .. " s (" .. FSQ.version .. ")")
+end
+
+local ok_start, err_start = pcall(start)
+if not ok_start then log_warn("falha ao iniciar: " .. tostring(err_start)) end
+DCS.setUserCallbacks(cb)
+FSQ.cb = cb       -- for the simulated-DCS tests
+return FSQ
