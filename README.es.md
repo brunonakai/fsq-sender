@@ -50,6 +50,7 @@ Usa **un token por servidor** (botón Añadir servidor): dos servidores con el m
 | `language` | `auto` | Opcional. Idioma de los mensajes del chat en el juego: `auto` usa el idioma del perfil de cada piloto en el sitio (inglés si no está vinculado); `pt`, `en`, `es` o `ru` impone un idioma para todos. |
 | `slot_lock` | `true` | Avanzado, fuera del menú. En una misión ATO del servidor, el piloto solo entra en su propia plaza; `false` lo desactiva. |
 | `slot_lock_exempt` | `{}` | Avanzado, fuera del menú. UCIDs que siempre pueden entrar en cualquier plaza. |
+| `slot_kick` | `true` | Con el bloqueo activo, quien ya está en una plaza que no es la suya pasa a espectador; `false` lo deja donde está. |
 
 ## Qué hace
 

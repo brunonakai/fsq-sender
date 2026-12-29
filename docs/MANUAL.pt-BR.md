@@ -45,6 +45,7 @@ Nada é atualizado sozinho. **Depois de instalar, atualizar ou configurar, reini
 | `language` | auto | Opcional. `auto`: idioma do perfil de cada piloto no site (inglês se não vinculado); `pt`, `en`, `es` ou `ru` força um idioma para todos |
 | `slot_lock` | true | Trava de vaga em missão ATO |
 | `slot_lock_exempt` | {} | UCIDs que podem entrar em qualquer vaga |
+| `slot_kick` | true | Com a trava ligada, tira para espectador quem está na vaga errada |
 
 ### Dois servidores no mesmo PC
 

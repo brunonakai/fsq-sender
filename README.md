@@ -49,6 +49,7 @@ Use **one token per server** (Add server button): two servers sharing a token ar
 | `language` | `auto` | Optional. Language of the in-game chat messages: `auto` uses each pilot's language from their site profile (English if not linked); `pt`, `en`, `es` or `ru` forces one language for everyone. |
 | `slot_lock` | `true` | Advanced, not in the setup menu. During an ATO mission on this server, pilots can only take their own slot; `false` turns it off. |
 | `slot_lock_exempt` | `{}` | UCIDs that may always take any slot. |
+| `slot_kick` | `true` | While the slot lock is on, a pilot already sitting in a slot that is not theirs is moved to spectators; `false` leaves them there. |
 
 ## What it does
 

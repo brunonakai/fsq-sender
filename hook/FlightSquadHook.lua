@@ -5,13 +5,14 @@
 -- What it does: every few seconds it sends the site (HTTPS, server token) the server status, the list of online players
 -- (UCID, name, side, slot, aircraft) and the match events. Pilots link their account by typing "-fsq link CODE" in the
 -- in-game chat. It never changes the match and never takes the server down: every call is protected.
--- Slot lock: during an ATO mission on this server, anyone who has not checked in on the site, or who tries to enter a
--- slot other than their own, is stopped from taking the aircraft (onPlayerTryChangeSlot). Fails open: with no recent
+-- Slot lock: from shortly before an ATO mission on this server until it ends, anyone who has not checked in on the site, or who tries to enter a
+-- slot other than their own, is stopped from taking the aircraft (onPlayerTryChangeSlot); who already sits in a wrong slot is warned and moved to
+-- spectators after 60 s (slot_kick). Fails open: with no recent
 -- rules, nothing is blocked.
 -- Sending: curl.exe (ships with Windows 10/11) in a long-lived hidden helper, so the simulation is never blocked.
 
 local FSQ = {
-  version = "fsq-hook 1.0.0",
+  version = "fsq-hook 1.2.0",
   cfg = nil,
   instance = nil,      -- id of this DCS run; constant until DCS closes (the site uses it to tell two servers apart)
   helper = nil,        -- id of the current sender helper; changes whenever the helper is restarted
@@ -63,6 +64,7 @@ local function load_config()
   cfg.interval = math.max(10, tonumber(cfg.interval) or 15)
   if cfg.skip_server_player == nil then cfg.skip_server_player = true end
   if cfg.slot_lock == nil then cfg.slot_lock = true end
+  if cfg.slot_kick == nil then cfg.slot_kick = true end   -- move to spectators who sits in a slot that is not theirs
   if cfg.hide_commands == nil then cfg.hide_commands = true end   -- keep -fsq commands (and link codes) out of the public chat
   local ex = {}
   for _, u in ipairs(type(cfg.slot_lock_exempt) == "table" and cfg.slot_lock_exempt or {}) do ex[tostring(u)] = true end
@@ -215,6 +217,18 @@ local function snapshot_players()
   return list
 end
 
+-- When the loaded mission starts on the map clock ("YYYY-MM-DDTHH:MM"), as set in the mission editor; "" if DCS does
+-- not say. The site compares it with the in-game time of the ATO.
+local function game_start()
+  local ok, res = pcall(function()
+    local ms = DCS.getCurrentMission().mission
+    local t = math.floor(ms.start_time % 86400)
+    return string.format("%04d-%02d-%02dT%02d:%02d", ms.date.Year, ms.date.Month, ms.date.Day,
+      math.floor(t / 3600), math.floor(t % 3600 / 60))
+  end)
+  return ok and res or ""
+end
+
 local function server_status(players)
   local mission, theater = "", ""
   pcall(function() mission = DCS.getMissionName() or "" end)
@@ -224,7 +238,7 @@ local function server_status(players)
   end)
   local paused = false
   pcall(function() paused = DCS.getPause() and true or false end)
-  return { mission = mission, theater = theater, paused = paused, version = FSQ.version }
+  return { mission = mission, theater = theater, paused = paused, version = FSQ.version, game_start = game_start() }
 end
 
 
@@ -390,7 +404,9 @@ local MSG = {
     unknown_cmd = "Flight Squad: comando não reconhecido. Digite -fsq help.",
     outdated   = "Flight Squad (aviso para administradores): o FSQ Sender deste servidor está desatualizado (instalado %s, atual %s). Atualize o hook.",
     dup_token   = "Flight Squad (aviso para administradores): este servidor usa um token que outro servidor já está usando, e os dados dele NÃO estão sendo enviados. No site, em Configurações > FSQ Sender, gere um token novo para este servidor; depois rode irm https://flightsquad.net/fsq | iex para colar o token e reinicie o DCS.",
-    no_checkin = "Flight Squad: missão ATO em andamento. Faça check-in na sua vaga no site (e vincule sua conta com -fsq link) para entrar.",
+    kick_warn  = "Flight Squad: Atenção: você está numa vaga que não é sua. Em %d segundos será movido para espectador.",
+    kicked     = "Flight Squad: Você foi movido para espectador: essa vaga não era sua no ATO.",
+    no_checkin = "Flight Squad: vagas travadas para uma missão ATO. Faça check-in na sua vaga no site (e vincule sua conta com -fsq link) para entrar.",
     your_slot  = "Flight Squad: sua vaga no ATO é %s. Entre nela.",
   },
   en = {
@@ -405,7 +421,9 @@ local MSG = {
     unknown_cmd = "Flight Squad: unknown command. Type -fsq help.",
     outdated   = "Flight Squad (notice for administrators): this server's FSQ Sender is out of date (installed %s, current %s). Update the hook.",
     dup_token   = "Flight Squad (notice for administrators): this server uses a token that another server is already using, and its data is NOT being sent. On the site, in Settings > FSQ Sender, create a new token for this server; then run irm https://flightsquad.net/fsq | iex to paste the token and restart DCS.",
-    no_checkin = "Flight Squad: ATO mission in progress. Check in to your slot on the site (and link your account with -fsq link) to join.",
+    kick_warn  = "Flight Squad: Warning: you are in a slot that is not yours. In %d seconds you will be moved to spectators.",
+    kicked     = "Flight Squad: You were moved to spectators: that slot was not yours in the ATO.",
+    no_checkin = "Flight Squad: slots are locked for an ATO mission. Check in to your slot on the site (and link your account with -fsq link) to join.",
     your_slot  = "Flight Squad: your slot in the ATO is %s. Join it.",
   },
   es = {
@@ -420,7 +438,9 @@ local MSG = {
     unknown_cmd = "Flight Squad: comando no reconocido. Escribe -fsq help.",
     outdated   = "Flight Squad (aviso para administradores): el FSQ Sender de este servidor está desactualizado (instalado %s, actual %s). Actualiza el hook.",
     dup_token   = "Flight Squad (aviso para administradores): este servidor usa un token que otro servidor ya está usando, y sus datos NO se están enviando. En el sitio, en Configuración > FSQ Sender, crea un token nuevo para este servidor; luego ejecuta irm https://flightsquad.net/fsq | iex para pegar el token y reinicia DCS.",
-    no_checkin = "Flight Squad: misión ATO en curso. Haz check-in en tu plaza en el sitio (y vincula tu cuenta con -fsq link) para entrar.",
+    kick_warn  = "Flight Squad: Atención: estás en una plaza que no es tuya. En %d segundos pasarás a espectador.",
+    kicked     = "Flight Squad: Has pasado a espectador: esa plaza no era tuya en el ATO.",
+    no_checkin = "Flight Squad: plazas bloqueadas para una misión ATO. Haz check-in en tu plaza en el sitio (y vincula tu cuenta con -fsq link) para entrar.",
     your_slot  = "Flight Squad: tu plaza en el ATO es %s. Entra en ella.",
   },
   ru = {
@@ -435,7 +455,9 @@ local MSG = {
     unknown_cmd = "Flight Squad: неизвестная команда. Введите -fsq help.",
     outdated   = "Flight Squad (уведомление для администраторов): FSQ Sender этого сервера устарел (установлен %s, актуален %s). Обновите хук.",
     dup_token   = "Flight Squad (уведомление для администраторов): этот сервер использует токен, который уже использует другой сервер, и его данные НЕ отправляются. На сайте в Настройки > FSQ Sender создайте новый токен для этого сервера, затем запустите irm https://flightsquad.net/fsq | iex, чтобы вставить токен, и перезапустите DCS.",
-    no_checkin = "Flight Squad: идёт миссия ATO. Отметьтесь на своём слоте на сайте (и привяжите аккаунт командой -fsq link), чтобы войти.",
+    kick_warn  = "Flight Squad: Внимание: вы заняли чужой слот. Через %d секунд вы будете переведены в зрители.",
+    kicked     = "Flight Squad: Вы переведены в зрители: этот слот в ATO не ваш.",
+    no_checkin = "Flight Squad: слоты заблокированы для миссии ATO. Отметьтесь на своём слоте на сайте (и привяжите аккаунт командой -fsq link), чтобы войти.",
     your_slot  = "Flight Squad: ваш слот в ATO — %s. Займите его.",
   },
 }
@@ -637,6 +659,10 @@ end
 local function step(now_real)
   if not is_host() then return end
   poll_refuel(now_real)
+  if FSQ.enforce_slots then
+    local ok, err = pcall(FSQ.enforce_slots, now_real)
+    if not ok then log_warn("erro ao conferir vagas: " .. tostring(err)) end
+  end
   if FSQ.blocked_until and os.time() < FSQ.blocked_until then return end
   if FSQ.pending and FSQ.pending.retry then
     FSQ.pending.retry = nil
@@ -746,7 +772,9 @@ local function deny(player_id, text)
   return false
 end
 
-local function try_change_slot(player_id, side, slot_id)
+-- Why this player may not be in this slot (chat text), or nil when they may. "seated" is the check of who already
+-- sits there: it gives the benefit of the doubt when the unit's name cannot be read.
+local function slot_refusal(player_id, slot_id, seated)
   if not FSQ.cfg.slot_lock then return end
   local rules = FSQ.slot_rules
   if not rules or not rules.lock or os.time() - rules.at > RULES_MAX_AGE then return end
@@ -759,18 +787,54 @@ local function try_change_slot(player_id, side, slot_id)
   if not ucid or ucid == "" or FSQ.cfg.slot_lock_exempt[ucid] then return end
   local mine = rules.by_ucid[ucid]
   if not mine then
-    log_info("vaga barrada: sem check-in para o UCID do jogador " .. tostring(player_id))
-    return deny(player_id, msg(ucid, "no_checkin"))
+    if not seated then log_info("vaga barrada: sem check-in para o UCID do jogador " .. tostring(player_id)) end
+    return msg(ucid, "no_checkin")
   end
-  local seen = {}
+  local found = {}
   for n in pairs(unit_id and names_of_unit(unit_id) or {}) do
-    seen[#seen + 1] = n
+    found[#found + 1] = n
     if mine[n] then return end
   end
-  log_info("vaga barrada: slot " .. tostring(slot_id) .. " nomes da unidade [" .. table.concat(seen, ",") .. "]")
+  if seated and #found == 0 then return end
+  if not seated then log_info("vaga barrada: slot " .. tostring(slot_id) .. " nomes da unidade [" .. table.concat(found, ",") .. "]") end
   local callsigns = {}
   for _, cs in pairs(mine) do callsigns[#callsigns + 1] = cs end
-  return deny(player_id, msg(ucid, "your_slot", table.concat(callsigns, ", ")))
+  return msg(ucid, "your_slot", table.concat(callsigns, ", "))
+end
+
+local function try_change_slot(player_id, side, slot_id)
+  local text = slot_refusal(player_id, slot_id)
+  if text then return deny(player_id, text) end
+end
+
+-- When the lock turns on, who is already seated in a wrong slot is warned and, after the grace time, moved to
+-- spectators (not removed from the server). Checking in during the grace time keeps the seat.
+local KICK_GRACE = 60
+FSQ.kick_due = {}   -- playerId -> { slot, at }
+FSQ.enforce_slots = function(now_real)
+  if now_real - (FSQ.last_enforce or -1000) < 5 then return end
+  FSQ.last_enforce = now_real
+  if not FSQ.cfg.slot_kick then return end
+  local due, seen = FSQ.kick_due, {}
+  for _, id in ipairs(net.get_player_list() or {}) do
+    local slot = info(id, "slot")
+    local text = slot_refusal(id, slot, true)
+    if text then
+      seen[id] = true
+      local ucid = ucid_of_player(id)
+      if not due[id] or due[id].slot ~= slot then
+        due[id] = { slot = slot, at = os.time() + KICK_GRACE }
+        tell(id, text)
+        tell(id, msg(ucid, "kick_warn", KICK_GRACE))
+      elseif os.time() >= due[id].at then
+        due[id] = nil
+        log_info("jogador " .. tostring(id) .. " movido para espectador: vaga " .. tostring(slot))
+        net.force_player_slot(id, 0, "")
+        tell(id, msg(ucid, "kicked"))
+      end
+    end
+  end
+  for id in pairs(due) do if not seen[id] then due[id] = nil end end
 end
 
 -- Does not use guarded: the return value (false = block) must reach DCS. An error lets the player through.
@@ -789,13 +853,47 @@ local function with_day(ev)
   return ev
 end
 
+-- Multicrew: DCS names a single player in takeoff, landing, crash and eject. The others in the same aircraft
+-- (slot "unit_2", "unit_3"...) get the same event, so their flight opens and closes too.
+local function seated_unit(slot) return tostring(slot or ""):match("^(%d+)") end
+
+local function push_crew_event(name, player_id, unit_id, airdrome)
+  FSQ.crew_events = FSQ.crew_events or { named = {}, mirrored = {} }
+  local seen, now = FSQ.crew_events, os.time()
+  local function recent(list, key) return now - (list[key] or -10) < 2 end
+  local function send(ucid)
+    push_event(with_day({ type = name, ucid = ucid, airdrome = airdrome }))
+  end
+  -- DCS may report the same event for another seat as well: that pilot keeps the copy already sent.
+  local ucid = ucid_of_player(player_id)
+  local key = name .. ":" .. tostring(ucid)
+  if not recent(seen.mirrored, key) then
+    seen.named[key] = now
+    send(ucid)
+  end
+  local unit = seated_unit(unit_id) or seated_unit(info(player_id, "slot"))
+  if not unit then return end
+  for _, id in ipairs(net.get_player_list() or {}) do
+    if id ~= player_id and seated_unit(info(id, "slot")) == unit then
+      local other = ucid_of_player(id)
+      local other_key = name .. ":" .. tostring(other)
+      if other and other ~= "" and not recent(seen.named, other_key) and not recent(seen.mirrored, other_key) then
+        seen.mirrored[other_key] = now
+        send(other)
+      end
+    end
+  end
+end
+
 cb.onGameEvent = guarded(function(name, a1, a2, a3, a4, a5, a6, a7)
   if name == "takeoff" or name == "landing" then
-    push_event(with_day({ type = name, ucid = ucid_of_player(a1), airdrome = a3 }))
+    push_crew_event(name, a1, a2, a3)
   elseif name == "kill" then
     push_event(with_day({ type = "kill", ucid = ucid_of_player(a1), killer_type = a2, killer_side = a3, victim_ucid = ucid_of_player(a4),
                           victim_type = a5, victim_side = a6, weapon = a7 }))
-  elseif name == "crash" or name == "eject" or name == "pilot_death" or name == "self_kill" then
+  elseif name == "crash" or name == "eject" then
+    push_crew_event(name, a1, a2)
+  elseif name == "pilot_death" or name == "self_kill" then
     push_event(with_day({ type = name, ucid = ucid_of_player(a1) }))
   end
 end)

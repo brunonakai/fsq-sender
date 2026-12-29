@@ -344,7 +344,7 @@ function Resolve-HookSource($Latest, [string]$InstalledVersion) {
 
 # ---- Config read/write --------------------------------------------------------------------------------------------
 function Read-FsqConfig([string]$Dcs) {
-  $cfg = @{ token = ''; url = $DefaultUrl; interval = 15; skip = $true; lock = $true; exempt = @(); langLine = $null }
+  $cfg = @{ token = ''; url = $DefaultUrl; interval = 15; skip = $true; lock = $true; kick = $true; hide = $true; exempt = @(); langLine = $null }
   $path = ConfigPath $Dcs
   if (-not (Test-Path -LiteralPath $path)) { return $cfg }
   $raw = @(Get-Content -LiteralPath $path -Encoding UTF8)
@@ -355,6 +355,8 @@ function Read-FsqConfig([string]$Dcs) {
   if ($txt -match 'interval\s*=\s*(\d+)') { $cfg.interval = [int]$Matches[1] }
   if ($txt -match 'skip_server_player\s*=\s*(true|false)') { $cfg.skip = ($Matches[1] -eq 'true') }
   if ($txt -match 'slot_lock\s*=\s*(true|false)') { $cfg.lock = ($Matches[1] -eq 'true') }
+  if ($txt -match 'slot_kick\s*=\s*(true|false)') { $cfg.kick = ($Matches[1] -eq 'true') }
+  if ($txt -match 'hide_commands\s*=\s*(true|false)') { $cfg.hide = ($Matches[1] -eq 'true') }
   # The chat language is not asked here (the hook defaults to auto). A line the admin already has is written back as is.
   $own = @($raw | Where-Object { $_ -match '^\s*language\s*=\s*("[^"]*"|''[^'']*'')\s*[,;]?\s*(--.*)?$' })
   if ($own.Count -gt 0) {
@@ -389,6 +391,8 @@ function Write-FsqConfig([string]$Dcs, $Cfg) {
     ('  skip_server_player = {0},  -- dedicated server: do not count the server''s own "player"' -f (LuaBool $Cfg.skip)),
     $Cfg.langLine,
     $(if (-not $Cfg.lock) { '  slot_lock = false,          -- advanced: turns the ATO slot lock off (default is on)' } else { $null }),
+    $(if (-not $Cfg.kick) { '  slot_kick = false,          -- advanced: who already sits in another slot stays there (default is on)' } else { $null }),
+    $(if (-not $Cfg.hide) { '  hide_commands = false,      -- shows the -fsq commands in the public chat (default is hidden)' } else { $null }),
     ('  slot_lock_exempt = {{ {0} }},      -- UCIDs that may always take any slot' -f $ex),
     '}'
   ) | Where-Object { $null -ne $_ }) -join "`r`n"

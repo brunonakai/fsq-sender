@@ -50,6 +50,7 @@ Use **um token por servidor** (botão Adicionar servidor): dois servidores com o
 | `language` | `auto` | Opcional. Idioma das mensagens do chat no jogo: `auto` usa o idioma do perfil de cada piloto no site (inglês se não vinculado); `pt`, `en`, `es` ou `ru` força um idioma para todos. |
 | `slot_lock` | `true` | Avançado, fora do menu. Em missão ATO do servidor, o piloto só entra na própria vaga; `false` desliga. |
 | `slot_lock_exempt` | `{}` | UCIDs que sempre podem entrar em qualquer vaga. |
+| `slot_kick` | `true` | Com a trava ligada, quem já está em uma vaga que não é a sua vai para espectador; `false` deixa onde está. |
 
 ## O que ele faz
 
