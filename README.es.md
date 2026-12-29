@@ -4,8 +4,8 @@ Hook de servidor de DCS World para [Flight Squad](https://flightsquad.net). Env�
 jugadores en línea y los eventos de la partida (despegues, derribos, aterrizajes, reabastecimiento...), para que tu
 escuadrón obtenga horas de vuelo, estadísticas y presencia en las misiones ATO sin que nadie escriba nada.
 
-> Complemento de flightsquad.net. Solo funciona con un servidor registrado en la página de un escuadrón **Squad Pro**
-> (el token del servidor se obtiene allí). "Flight Squad" y sus logotipos no están cubiertos por la licencia MIT.
+> Complemento de flightsquad.net. Solo funciona con un servidor registrado en la página de tu escuadrón (el token del
+> servidor se obtiene allí): 1 servidor en el plan gratuito, más con **Squad Pro**. "Flight Squad" y sus logotipos no están cubiertos por la licencia MIT.
 
 Idiomas: [English](README.md) · [Português](README.pt-BR.md) · Español · [Русский](README.ru.md)
 
@@ -61,7 +61,8 @@ Usa **un token por servidor** (botón Añadir servidor): dos servidores con el m
   El hook responde solo al piloto que escribió. Al entrar, muestra el estado del vínculo automáticamente.
   Con `hide_commands` activado (por defecto), los demás jugadores no ven los comandos `-fsq` en el chat.
 - **Bloqueo de plaza** (misiones ATO): el piloto debe haber hecho check-in en el sitio, vinculado su cuenta DCS y entrar
-  en su propia plaza. Combined Arms (vehículos y comandante) también se bloquea: solo entran los UCID de `slot_lock_exempt`. Los espectadores nunca se bloquean. Sin reglas recientes, con un error o con el sitio
+  en su propia plaza. La plaza se reconoce por el campo **PILOT** de la unidad en el editor de misiones (`MANILA 1-1`); el CALLSIGN no cuenta.
+  Combined Arms (vehículos y comandante) también se bloquea: solo entran los UCID de `slot_lock_exempt`. Los espectadores nunca se bloquean. Sin reglas recientes, con un error o con el sitio
   caído, no se bloquea a nadie.
 - Horas de vuelo diurnas/nocturnas (amanecer y atardecer por mapa, aproximados), reabastecimiento en vuelo, horas en
   Combined Arms y K/D con fuego amigo por separado.

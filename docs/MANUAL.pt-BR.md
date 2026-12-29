@@ -21,7 +21,7 @@ e anteriores não: conectado em outro servidor, ele pode enviar os dados desse s
 ### Requisitos
 
 - Windows 10 ou 11.
-- Servidor cadastrado na página de um esquadrão com **Squad Pro**.
+- Servidor cadastrado na página do esquadrão: 1 no plano gratuito, mais com o **Squad Pro** (o limite depende do plano).
 - Um token por servidor (Gerenciar servidores > Adicionar). O token aparece **uma única vez**.
 
 ### Instalar e configurar
@@ -67,7 +67,7 @@ Cada pasta precisa de portas diferentes, hook instalado e token próprio.
 | Comando no chat | O que faz |
 |---|---|
 | `-fsq help` | Lista os comandos |
-| `-fsq status` | Diz se sua conta DCS está vinculada |
+| `-fsq status` | Diz se sua conta DCS está vinculada, ou por que o servidor não está gravando |
 | `-fsq link CODIGO` | Vincula. Gere o código em Configurações > FSQ Sender > Vincular conta DCS |
 | `-fsq unlink` | Desfaz o vínculo desta conta DCS |
 
@@ -92,6 +92,10 @@ Vale para qualquer missão ATO em andamento naquele servidor.
 | Aeronave | Quem fez check-in, vinculou a conta DCS e escolhe a própria vaga |
 | Combined Arms (veículos, comandante, JTAC) | Só UCIDs em `slot_lock_exempt` |
 | Espectador | Qualquer um |
+
+O hook reconhece a vaga pelo campo **PILOT** da unidade no editor de missão do DCS, que precisa ter o nome da vaga na ATO
+(ex.: `MANILA 1-1`). Maiúsculas, espaços e hífens não importam. O CALLSIGN não conta: sem o PILOT certo, ninguém entra na
+aeronave enquanto a trava estiver ligada.
 
 As vagas da ATO são de aeronave, então o check-in não libera Combined Arms. Se o site estiver fora do ar ou as regras
 tiverem mais de 2 minutos, **ninguém é bloqueado**.
@@ -124,7 +128,7 @@ também dá para verificar na hora ou editar o valor.
 | Reiniciar o DCS | Pode aparecer `token_in_use` por até 1 minuto. O lote é guardado e reenviado | Esperar |
 | Token errado, girado ou removido | `invalid_token`. Nada é registrado. Tenta de novo a cada 5 min | Gerar token, configurar, reiniciar |
 | Token digitado errado | O site não sabe de qual servidor é: o servidor só aparece offline | Conferir o `dcs.log` |
-| Squad Pro vencido | `plan_required`. Nada é registrado. Há alguns dias de carência | Renovar |
+| Esquadrão com mais servidores do que o plano permite (ex.: Squad Pro vencido) | Só os mais antigos gravam, até o limite do plano. Nos outros, `plan_required`: nada é registrado, e o piloto é avisado no chat ao entrar e no `-fsq status` | Remover o servidor antigo que não usa mais, ou assinar um plano Squad Pro maior |
 | Site ou internet fora | Reenvia o lote e guarda até 400 eventos. Se o DCS fechar, o que não foi enviado se perde | Nada a fazer |
 | Relógio do PC errado em mais de 10 min | Os envios são recusados | Acertar o relógio do Windows |
 | Mais de 30 envios por minuto | O site recusa o excesso | Não usar o mesmo token em vários PCs |

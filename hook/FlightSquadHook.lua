@@ -12,7 +12,7 @@
 -- Sending: curl.exe (ships with Windows 10/11) in a long-lived hidden helper, so the simulation is never blocked.
 
 local FSQ = {
-  version = "fsq-hook 1.3.0",
+  version = "fsq-hook 1.3.1",
   cfg = nil,
   instance = nil,      -- id of this DCS run; constant until DCS closes (the site uses it to tell two servers apart)
   helper = nil,        -- id of the current sender helper; changes whenever the helper is restarted
@@ -143,7 +143,8 @@ local function role_of(slot)
   return FSQ.unit_roles[id]
 end
 
--- Unit names, matched against the ATO callsign ignoring case, spaces and symbols ("Viper 1-1" = "Viper11") ---
+-- Unit names (the PILOT field of the mission editor), matched against the slot name in the ATO ignoring case, spaces and
+-- symbols ("Viper 1-1" = "Viper11"). The DCS CALLSIGN does not count: a unit named after one slot could carry the callsign of another.
 local function norm(text) return (tostring(text or ""):lower():gsub("[^%w]", "")) end
 
 local function build_unit_names()
@@ -156,12 +157,8 @@ local function build_unit_names()
           for _, group in pairs((country[kind] or {}).group or {}) do
             for _, unit in pairs(group.units or {}) do
               if unit.unitId then
-                local names = {}
-                if unit.name then names[norm(unit.name)] = true end
-                local cs = unit.callsign
-                if type(cs) == "table" and cs.name then names[norm(cs.name)] = true
-                elseif type(cs) == "string" then names[norm(cs)] = true end
-                map[tonumber(unit.unitId)] = names
+                local name = norm(unit.name)
+                map[tonumber(unit.unitId)] = name ~= "" and { [name] = true } or {}
               end
             end
           end
@@ -407,6 +404,11 @@ local MSG = {
     brief_zulu = "Decolagem %sZ.",
     outdated   = "Flight Squad (aviso para administradores): o FSQ Sender deste servidor está desatualizado (instalado %s, atual %s). Atualize o hook.",
     dup_token   = "Flight Squad (aviso para administradores): este servidor usa um token que outro servidor já está usando, e os dados dele NÃO estão sendo enviados. No site, em Configurações > FSQ Sender, gere um token novo para este servidor; depois rode irm https://flightsquad.net/fsq | iex para colar o token e reinicie o DCS.",
+    not_recording = "Este servidor NÃO está gravando: o esquadrão tem mais servidores do que o plano permite, e só os mais antigos gravam. Voos, estatísticas e o vínculo da conta DCS não funcionam aqui. Um plano Squad Pro maior libera mais servidores.",
+    bad_token  = "O site recusou o token deste servidor, e nada está sendo gravado. Administrador: gere um token novo em Configurações > FSQ Sender, atualize-o no servidor e reinicie o DCS.",
+    site_refused = "O site recusou os dados deste servidor (%s). Tente de novo em instantes.",
+    token_busy = "Este servidor usa um token que outro servidor já está usando, e os dados dele não estão sendo gravados. Se o DCS acabou de reiniciar, espere 1 minuto; se continuar, avise um administrador do esquadrão.",
+    no_answer  = "O site ainda não respondeu. Seu comando está guardado e será respondido quando a conexão voltar.",
     kick_warn  = "Flight Squad: Atenção: você está numa vaga que não é sua. Em %d segundos será movido para espectador.",
     kicked     = "Flight Squad: Você foi movido para espectador: essa vaga não era sua no ATO.",
     no_checkin = "Flight Squad: vagas travadas para uma missão ATO. Faça check-in na sua vaga no site (e vincule sua conta com -fsq link) para entrar.",
@@ -427,6 +429,11 @@ local MSG = {
     brief_zulu = "Takeoff %sZ.",
     outdated   = "Flight Squad (notice for administrators): this server's FSQ Sender is out of date (installed %s, current %s). Update the hook.",
     dup_token   = "Flight Squad (notice for administrators): this server uses a token that another server is already using, and its data is NOT being sent. On the site, in Settings > FSQ Sender, create a new token for this server; then run irm https://flightsquad.net/fsq | iex to paste the token and restart DCS.",
+    not_recording = "This server is NOT recording: the squadron has more servers than its plan allows, and only the oldest ones record. Flights, statistics and DCS account linking do not work here. A bigger Squad Pro plan allows more servers.",
+    bad_token  = "The site refused this server's token, and nothing is being recorded. Administrator: create a new token in Settings > FSQ Sender, update it on the server and restart DCS.",
+    site_refused = "The site refused this server's data (%s). Try again in a moment.",
+    token_busy = "This server uses a token that another server is already using, and its data is not being recorded. If DCS has just restarted, wait 1 minute; if it continues, tell a squadron administrator.",
+    no_answer  = "The site has not answered yet. Your command is saved and will be answered when the connection is back.",
     kick_warn  = "Flight Squad: Warning: you are in a slot that is not yours. In %d seconds you will be moved to spectators.",
     kicked     = "Flight Squad: You were moved to spectators: that slot was not yours in the ATO.",
     no_checkin = "Flight Squad: slots are locked for an ATO mission. Check in to your slot on the site (and link your account with -fsq link) to join.",
@@ -447,6 +454,11 @@ local MSG = {
     brief_zulu = "Despegue %sZ.",
     outdated   = "Flight Squad (aviso para administradores): el FSQ Sender de este servidor está desactualizado (instalado %s, actual %s). Actualiza el hook.",
     dup_token   = "Flight Squad (aviso para administradores): este servidor usa un token que otro servidor ya está usando, y sus datos NO se están enviando. En el sitio, en Configuración > FSQ Sender, crea un token nuevo para este servidor; luego ejecuta irm https://flightsquad.net/fsq | iex para pegar el token y reinicia DCS.",
+    not_recording = "Este servidor NO está grabando: el escuadrón tiene más servidores de los que permite su plan, y solo graban los más antiguos. Los vuelos, las estadísticas y la vinculación de la cuenta DCS no funcionan aquí. Un plan Squad Pro mayor permite más servidores.",
+    bad_token  = "El sitio rechazó el token de este servidor y no se está grabando nada. Administrador: crea un token nuevo en Configuración > FSQ Sender, actualízalo en el servidor y reinicia DCS.",
+    site_refused = "El sitio rechazó los datos de este servidor (%s). Inténtalo de nuevo en unos instantes.",
+    token_busy = "Este servidor usa un token que otro servidor ya está usando, y sus datos no se están grabando. Si DCS acaba de reiniciarse, espera 1 minuto; si continúa, avisa a un administrador del escuadrón.",
+    no_answer  = "El sitio aún no ha respondido. Tu comando está guardado y se responderá cuando vuelva la conexión.",
     kick_warn  = "Flight Squad: Atención: estás en una plaza que no es tuya. En %d segundos pasarás a espectador.",
     kicked     = "Flight Squad: Has pasado a espectador: esa plaza no era tuya en el ATO.",
     no_checkin = "Flight Squad: plazas bloqueadas para una misión ATO. Haz check-in en tu plaza en el sitio (y vincula tu cuenta con -fsq link) para entrar.",
@@ -467,6 +479,11 @@ local MSG = {
     brief_zulu = "Взлёт %sZ.",
     outdated   = "Flight Squad (уведомление для администраторов): FSQ Sender этого сервера устарел (установлен %s, актуален %s). Обновите хук.",
     dup_token   = "Flight Squad (уведомление для администраторов): этот сервер использует токен, который уже использует другой сервер, и его данные НЕ отправляются. На сайте в Настройки > FSQ Sender создайте новый токен для этого сервера, затем запустите irm https://flightsquad.net/fsq | iex, чтобы вставить токен, и перезапустите DCS.",
+    not_recording = "Этот сервер НЕ ведёт запись: у эскадрильи больше серверов, чем позволяет её план, и запись ведут только самые старые. Полёты, статистика и привязка аккаунта DCS здесь не работают. Более высокий план Squad Pro позволяет больше серверов.",
+    bad_token  = "Сайт отклонил токен этого сервера, запись не ведётся. Администратор: создайте новый токен в Настройки > FSQ Sender, обновите его на сервере и перезапустите DCS.",
+    site_refused = "Сайт отклонил данные этого сервера (%s). Повторите попытку через некоторое время.",
+    token_busy = "Этот сервер использует токен, который уже использует другой сервер, и его данные не записываются. Если DCS только что перезапустился, подождите 1 минуту; если это не пройдёт, сообщите администратору эскадрильи.",
+    no_answer  = "Сайт пока не ответил. Ваша команда сохранена, ответ придёт, когда связь восстановится.",
     kick_warn  = "Flight Squad: Внимание: вы заняли чужой слот. Через %d секунд вы будете переведены в зрители.",
     kicked     = "Flight Squad: Вы переведены в зрители: этот слот в ATO не ваш.",
     no_checkin = "Flight Squad: слоты заблокированы для миссии ATO. Отметьтесь на своём слоте на сайте (и привяжите аккаунт командой -fsq link), чтобы войти.",
@@ -538,17 +555,65 @@ end
 
 FSQ.dup_told = FSQ.dup_told or {}   -- ucid -> time of the last "duplicate token" notice
 FSQ.status_asked = FSQ.status_asked or {}   -- ucid -> true while a typed -fsq status waits for its answer
+FSQ.waiting = FSQ.waiting or {}   -- ucid -> os.time() of a typed command that has had no answer in the chat yet
 FSQ.dup_hits = FSQ.dup_hits or 0     -- consecutive token_in_use refusals (a quick DCS restart gives only one)
+
+-- The text that explains a refusal in the chat. plan_required = the squadron has more servers than its plan allows and this is not one of the oldest.
+local function refusal_text(ucid, reason)
+  if reason == "plan_required" then return msg(ucid, "not_recording") end
+  if reason == "invalid_token" then return msg(ucid, "bad_token") end
+  if reason == "token_in_use" then return msg(ucid, "token_busy") end
+  return msg(ucid, "site_refused", tostring(reason))
+end
+
+-- A refused batch is dropped together with the commands in it, so whoever is waiting for an answer gets the reason instead.
+-- Who only joined (automatic status) is told just when the server does not record because of the plan.
+local function answer_refused(reason, events)
+  local told = {}
+  for _, e in ipairs(events or {}) do
+    local typed = e.type == "link" or e.type == "unlink" or (e.type == "status" and FSQ.status_asked[e.ucid])
+    if e.ucid and not told[e.ucid] and (typed or (e.type == "status" and reason == "plan_required")) then
+      told[e.ucid] = true
+      local pid = player_id_of_ucid(e.ucid)
+      if pid then tell(pid, refusal_text(e.ucid, reason)) end
+    end
+  end
+  for ucid in pairs(told) do FSQ.status_asked[ucid] = nil; FSQ.waiting[ucid] = nil end
+end
+
+-- Tells who typed a command that the site has not answered for a while (site or internet down), once per command. The command
+-- stays in the batch and gets its real answer when the connection is back.
+local NO_ANSWER = 30
+local function tell_no_answer()
+  for ucid, at in pairs(FSQ.waiting) do
+    if os.time() - at >= NO_ANSWER then
+      FSQ.waiting[ucid] = nil
+      local pid = player_id_of_ucid(ucid)
+      if pid then tell(pid, msg(ucid, "no_answer")) end
+    end
+  end
+end
+
+-- While the plan refuses this server, a command or a pilot joining does not wait for the 5 min pause: the site is asked again
+-- (at most every 15 s), so the answer is always current and in the pilot's language.
+local PLAN_RETRY = 15
+local function ask_again_soon()
+  if FSQ.refused == "plan_required" and FSQ.blocked_until then
+    FSQ.blocked_until = math.min(FSQ.blocked_until, FSQ.refused_at + PLAN_RETRY)
+  end
+end
 
 local function handle_response(data)
   if data.error then
     log_warn("the site rejected the batch: " .. tostring(data.error))
     if data.error == "invalid_token" or data.error == "plan_required" then
       FSQ.blocked_until = os.time() + 300  -- wait 5 min before trying again
+      FSQ.refused, FSQ.refused_at = data.error, os.time()
     elseif data.error == "token_in_use" then
       -- another server is sending with this same token: one token per server
       log_warn("este token esta em uso por outro servidor; registre um token para cada servidor no site")
       FSQ.blocked_until = os.time() + 60
+      FSQ.refused, FSQ.refused_at = data.error, os.time()
       if FSQ.pending then FSQ.pending.retry = true end  -- the old response.json must not be read again after the wait
       -- from the 2nd refusal in a row (a quick DCS restart gives only one) the site's list of administrators in this batch is told,
       -- at most once every 10 minutes each
@@ -559,21 +624,33 @@ local function handle_response(data)
           if pid then
             FSQ.dup_told[ucid] = os.time()
             FSQ.status_asked[ucid] = nil
+            FSQ.waiting[ucid] = nil
             tell(pid, msg(ucid, "dup_token"))
           end
         end
       end
+      -- everyone else who typed a command gets the short text (the command itself stays in the batch)
+      for ucid in pairs(FSQ.waiting) do
+        FSQ.waiting[ucid] = nil
+        local pid = player_id_of_ucid(ucid)
+        if pid then tell(pid, refusal_text(ucid, data.error)) end
+      end
       return  -- keep the batch (and the chat commands in it): it is sent again after the wait
     end
+    for _, r in ipairs(type(data.links) == "table" and data.links or {}) do note_lang(r.ucid, r.lang) end
+    local events = FSQ.pending and FSQ.pending.events
     FSQ.pending = nil  -- batch rejected for good: do not resend
+    answer_refused(data.error, events)
     return
   end
   FSQ.pending = nil
   FSQ.blocked_until = nil
+  FSQ.refused = nil
   FSQ.dup_hits = 0
   store_slot_rules(data.slots)
   for _, r in ipairs(data.links or {}) do
     note_lang(r.ucid, r.lang)
+    if r.ucid then FSQ.waiting[r.ucid] = nil end
     local pid = player_id_of_ucid(r.ucid)
     if pid then
       if r.kind == "status" then
@@ -685,6 +762,7 @@ local function step(now_real)
     local ok, err = pcall(FSQ.enforce_slots, now_real)
     if not ok then log_warn("erro ao conferir vagas: " .. tostring(err)) end
   end
+  tell_no_answer()
   if FSQ.blocked_until and os.time() < FSQ.blocked_until then return end
   if FSQ.pending and FSQ.pending.retry then
     FSQ.pending.retry = nil
@@ -748,6 +826,10 @@ local function handle_chat(message, from, source)
     return
   end
   if not ucid or ucid == "" then log_warn("chat -fsq sem UCID para o jogador " .. tostring(from)); return end
+  if FSQ.refused == "invalid_token" and FSQ.blocked_until and os.time() < FSQ.blocked_until and (cmd == "link" or cmd == "status" or cmd == "unlink") then
+    tell(pid, refusal_text(ucid, FSQ.refused))   -- not asked again: repeated bad tokens get the IP blocked on the site
+    return
+  end
   if cmd == "link" and arg ~= "" then
     push_event({ type = "link", ucid = ucid, name = info(from, "name") or "", code = arg:upper() })
   elseif cmd == "status" then
@@ -760,6 +842,12 @@ local function handle_chat(message, from, source)
     return
   end
   FSQ.last_flush = -1000   -- send now, without waiting for the cycle
+  if FSQ.refused == "token_in_use" and FSQ.blocked_until and os.time() < FSQ.blocked_until then
+    tell(pid, refusal_text(ucid, FSQ.refused))   -- the batch waits up to 60 s: say why now
+  else
+    FSQ.waiting[ucid] = os.time()
+  end
+  ask_again_soon()
 end
 cb.onChatMessage = guarded(function(message, from) handle_chat(message, from, "chat") end)
 
@@ -782,6 +870,7 @@ cb.onPlayerStart = guarded(function(player_id)
   if not ucid or ucid == "" then return end
   push_event({ type = "status", ucid = ucid })
   FSQ.last_flush = -1000
+  ask_again_soon()
 end)
 
 -- Slot lock: aircraft and Combined Arms (vehicles, commander) are locked during an ATO with the lock; spectators pass. Any doubt lets the player through.
@@ -920,7 +1009,7 @@ cb.onGameEvent = guarded(function(name, a1, a2, a3, a4, a5, a6, a7)
   end
 end)
 
-cb.onMissionLoadEnd = guarded(function() FSQ.unit_types = nil; FSQ.refuel_mission = nil; FSQ.refuel_warned = nil end)
+cb.onMissionLoadEnd = guarded(function() FSQ.unit_types = nil; FSQ.unit_names = nil; FSQ.refuel_mission = nil; FSQ.refuel_warned = nil end)
 
 local function start()
   local cfg, err = load_config()

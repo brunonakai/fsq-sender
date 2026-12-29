@@ -4,8 +4,8 @@ Hook de servidor DCS World para o [Flight Squad](https://flightsquad.net). Envia
 jogadores online e os eventos da partida (decolagem, abates, pouso, reabastecimento...), para o esquadrão ganhar horas
 de voo, estatísticas e presença nas missões ATO sem ninguém digitar nada.
 
-> Complemento do flightsquad.net. Só funciona com servidor cadastrado na página de um esquadrão **Squad Pro** (o token
-> do servidor sai de lá). "Flight Squad" e os logos não estão cobertos pela licença MIT.
+> Complemento do flightsquad.net. Só funciona com servidor cadastrado na página do seu esquadrão (o token do servidor
+> sai de lá): 1 servidor no plano gratuito, mais com o **Squad Pro**. "Flight Squad" e os logos não estão cobertos pela licença MIT.
 
 Idiomas: [English](README.md) · Português · [Español](README.es.md) · [Русский](README.ru.md)
 
@@ -61,7 +61,8 @@ Use **um token por servidor** (botão Adicionar servidor): dois servidores com o
   responde só a quem digitou. Ao entrar, mostra o vínculo sozinho.
   Com `hide_commands` ligado (padrão), os outros jogadores não veem os comandos `-fsq` no chat.
 - **Bloqueio de vaga** (missões ATO): o piloto precisa ter feito check-in no site, vinculado a conta DCS e entrar na
-  própria vaga. Combined Arms (veículos e comandante) também é travado: só UCIDs em `slot_lock_exempt` entram. Espectador nunca é bloqueado. Sem regras recentes, com erro ou site fora do ar,
+  própria vaga. A vaga é reconhecida pelo campo **PILOT** da unidade no editor de missão (`MANILA 1-1`); o CALLSIGN não conta.
+  Combined Arms (veículos e comandante) também é travado: só UCIDs em `slot_lock_exempt` entram. Espectador nunca é bloqueado. Sem regras recentes, com erro ou site fora do ar,
   nada é bloqueado.
 - Horas diurnas/noturnas (nascer e pôr do sol por mapa, aproximados), reabastecimento em voo, horas em Combined Arms
   e K/D com fogo amigo separado.

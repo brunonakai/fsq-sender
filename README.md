@@ -4,8 +4,8 @@ DCS World server hook for [Flight Squad](https://flightsquad.net). It sends your
 match events (takeoffs, kills, landings, refueling...) to the site, so your squadron gets flight hours, statistics and
 ATO mission presence without anyone typing anything.
 
-> Companion of flightsquad.net. It only works with a server registered on a **Squad Pro** squadron page (you get a
-> server token there). "Flight Squad" and its logos are not covered by the MIT license.
+> Companion of flightsquad.net. It only works with a server registered on your squadron's page (you get a server
+> token there): 1 server on the free plan, more with **Squad Pro**. "Flight Squad" and its logos are not covered by the MIT license.
 
 Languages: English · [Português](README.pt-BR.md) · [Español](README.es.md) · [Русский](README.ru.md)
 
@@ -60,7 +60,8 @@ Use **one token per server** (Add server button): two servers sharing a token ar
   The hook answers only to the pilot who typed it. On join, it shows the link status automatically.
   With `hide_commands` on (default), other players do not see the `-fsq` commands in the chat.
 - **Slot lock** (ATO missions): the pilot must have checked in on the site, linked the DCS account and enter their own
-  slot. Combined Arms (vehicles and commander) is locked too: only UCIDs in `slot_lock_exempt` may join. Spectators are never blocked. With no recent rules, an error or the site down, nothing is blocked.
+  slot. The slot is matched by the unit's **PILOT** field in the mission editor (`MANILA 1-1`); the CALLSIGN does not count.
+  Combined Arms (vehicles and commander) is locked too: only UCIDs in `slot_lock_exempt` may join. Spectators are never blocked. With no recent rules, an error or the site down, nothing is blocked.
 - Day/night flight hours (sunrise/sunset per map, approximate), in-flight refueling contacts, Combined Arms hours and
   K/D with friendly-fire separation.
 - Token and logs stay on your PC: `Config\FlightSquad.lua` and `Logs\FlightSquad\` (the token is not on a command line).
