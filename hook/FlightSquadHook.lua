@@ -12,7 +12,7 @@
 -- Sending: curl.exe (ships with Windows 10/11) in a long-lived hidden helper, so the simulation is never blocked.
 
 local FSQ = {
-  version = "fsq-hook 1.2.0",
+  version = "fsq-hook 1.3.0",
   cfg = nil,
   instance = nil,      -- id of this DCS run; constant until DCS closes (the site uses it to tell two servers apart)
   helper = nil,        -- id of the current sender helper; changes whenever the helper is restarted
@@ -402,6 +402,9 @@ local MSG = {
     bad_code   = "Código inválido ou expirado. Gere um novo em Configurações > FSQ Sender > Vincular conta DCS.",
     help       = "Flight Squad: -fsq link CODIGO (vincula sua conta DCS ao site), -fsq status (vê o vínculo), -fsq unlink (desvincula).",
     unknown_cmd = "Flight Squad: comando não reconhecido. Digite -fsq help.",
+    briefing   = "ATO %s: sua vaga é %s.",
+    brief_game = "Decolagem %s no jogo (%sZ).",
+    brief_zulu = "Decolagem %sZ.",
     outdated   = "Flight Squad (aviso para administradores): o FSQ Sender deste servidor está desatualizado (instalado %s, atual %s). Atualize o hook.",
     dup_token   = "Flight Squad (aviso para administradores): este servidor usa um token que outro servidor já está usando, e os dados dele NÃO estão sendo enviados. No site, em Configurações > FSQ Sender, gere um token novo para este servidor; depois rode irm https://flightsquad.net/fsq | iex para colar o token e reinicie o DCS.",
     kick_warn  = "Flight Squad: Atenção: você está numa vaga que não é sua. Em %d segundos será movido para espectador.",
@@ -419,6 +422,9 @@ local MSG = {
     bad_code   = "Invalid or expired code. Generate a new one in Settings > FSQ Sender > Link DCS account.",
     help       = "Flight Squad: -fsq link CODE (links your DCS account to the site), -fsq status (shows the link), -fsq unlink (removes it).",
     unknown_cmd = "Flight Squad: unknown command. Type -fsq help.",
+    briefing   = "ATO %s: your slot is %s.",
+    brief_game = "Takeoff %s in game (%sZ).",
+    brief_zulu = "Takeoff %sZ.",
     outdated   = "Flight Squad (notice for administrators): this server's FSQ Sender is out of date (installed %s, current %s). Update the hook.",
     dup_token   = "Flight Squad (notice for administrators): this server uses a token that another server is already using, and its data is NOT being sent. On the site, in Settings > FSQ Sender, create a new token for this server; then run irm https://flightsquad.net/fsq | iex to paste the token and restart DCS.",
     kick_warn  = "Flight Squad: Warning: you are in a slot that is not yours. In %d seconds you will be moved to spectators.",
@@ -436,6 +442,9 @@ local MSG = {
     bad_code   = "Código no válido o caducado. Genera uno nuevo en Configuración > FSQ Sender > Vincular cuenta DCS.",
     help       = "Flight Squad: -fsq link CODIGO (vincula tu cuenta DCS al sitio), -fsq status (ve el vínculo), -fsq unlink (lo quita).",
     unknown_cmd = "Flight Squad: comando no reconocido. Escribe -fsq help.",
+    briefing   = "ATO %s: tu plaza es %s.",
+    brief_game = "Despegue %s en el juego (%sZ).",
+    brief_zulu = "Despegue %sZ.",
     outdated   = "Flight Squad (aviso para administradores): el FSQ Sender de este servidor está desactualizado (instalado %s, actual %s). Actualiza el hook.",
     dup_token   = "Flight Squad (aviso para administradores): este servidor usa un token que otro servidor ya está usando, y sus datos NO se están enviando. En el sitio, en Configuración > FSQ Sender, crea un token nuevo para este servidor; luego ejecuta irm https://flightsquad.net/fsq | iex para pegar el token y reinicia DCS.",
     kick_warn  = "Flight Squad: Atención: estás en una plaza que no es tuya. En %d segundos pasarás a espectador.",
@@ -453,6 +462,9 @@ local MSG = {
     bad_code   = "Неверный или просроченный код. Создайте новый в Настройки > FSQ Sender > Привязать аккаунт DCS.",
     help       = "Flight Squad: -fsq link КОД (привязать аккаунт DCS к сайту), -fsq status (показать привязку), -fsq unlink (отвязать).",
     unknown_cmd = "Flight Squad: неизвестная команда. Введите -fsq help.",
+    briefing   = "ATO %s: ваше место %s.",
+    brief_game = "Взлёт %s по игре (%sZ).",
+    brief_zulu = "Взлёт %sZ.",
     outdated   = "Flight Squad (уведомление для администраторов): FSQ Sender этого сервера устарел (установлен %s, актуален %s). Обновите хук.",
     dup_token   = "Flight Squad (уведомление для администраторов): этот сервер использует токен, который уже использует другой сервер, и его данные НЕ отправляются. На сайте в Настройки > FSQ Sender создайте новый токен для этого сервера, затем запустите irm https://flightsquad.net/fsq | iex, чтобы вставить токен, и перезапустите DCS.",
     kick_warn  = "Flight Squad: Внимание: вы заняли чужой слот. Через %d секунд вы будете переведены в зрители.",
@@ -479,6 +491,15 @@ end
 
 local function tell(player_id, text)
   pcall(net.send_chat_to, "[Flight Squad] " .. text, player_id)
+end
+
+-- The pilot's slot in the next ATO of this server, sent by the site with the status answer: "#0007, slot, takeoff".
+local function briefing_text(ucid, b)
+  local text = msg(ucid, "briefing", (tostring(b.ato or "") ~= "" and "#" .. tostring(b.ato) or ""), tostring(b.slot or ""))
+  local zulu, game = tostring(b.zulu or ""), tostring(b.game or "")
+  if zulu == "" then return text end
+  if game ~= "" then return text .. " " .. msg(ucid, "brief_game", game, zulu) end
+  return text .. " " .. msg(ucid, "brief_zulu", zulu)
 end
 
 local function player_id_of_ucid(ucid)
@@ -559,6 +580,7 @@ local function handle_response(data)
         FSQ.status_asked[r.ucid] = nil
         if r.linked then tell(pid, msg(r.ucid, "linked", tostring(r.pilot or "")))
         else tell(pid, msg(r.ucid, "not_linked")) end
+        if type(r.briefing) == "table" then tell(pid, briefing_text(r.ucid, r.briefing)) end
         -- the site only sets outdated for pilots who administer the squadron that owns this server
         if r.outdated and r.latest then
           tell(pid, msg(r.ucid, "outdated", (FSQ.version:match("(%d+%.%d+%.%d+)") or FSQ.version), tostring(r.latest)))
