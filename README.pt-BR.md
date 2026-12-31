@@ -62,6 +62,7 @@ Use **um token por servidor** (botão Adicionar servidor): dois servidores com o
   Com `hide_commands` ligado (padrão), os outros jogadores não veem os comandos `-fsq` no chat.
 - **Bloqueio de vaga** (missões ATO): o piloto precisa ter feito check-in no site, vinculado a conta DCS e entrar na
   própria vaga. A vaga é reconhecida pelo campo **PILOT** da unidade no editor de missão (`MANILA 1-1`); o CALLSIGN não conta.
+  Em aeronave com tripulação, cada um só entra na posição do seu check-in (piloto, segundo assento ou demais tripulantes).
   Combined Arms (veículos e comandante) também é travado: só UCIDs em `slot_lock_exempt` entram. Espectador nunca é bloqueado. Sem regras recentes, com erro ou site fora do ar,
   nada é bloqueado.
 - Horas diurnas/noturnas (nascer e pôr do sol por mapa, aproximados), reabastecimento em voo, horas em Combined Arms

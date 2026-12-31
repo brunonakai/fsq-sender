@@ -61,6 +61,7 @@ Use **one token per server** (Add server button): two servers sharing a token ar
   With `hide_commands` on (default), other players do not see the `-fsq` commands in the chat.
 - **Slot lock** (ATO missions): the pilot must have checked in on the site, linked the DCS account and enter their own
   slot. The slot is matched by the unit's **PILOT** field in the mission editor (`MANILA 1-1`); the CALLSIGN does not count.
+  In multicrew aircraft each pilot only gets the seat of their check-in (pilot, second seat, or the rest of the crew).
   Combined Arms (vehicles and commander) is locked too: only UCIDs in `slot_lock_exempt` may join. Spectators are never blocked. With no recent rules, an error or the site down, nothing is blocked.
 - Day/night flight hours (sunrise/sunset per map, approximate), in-flight refueling contacts, Combined Arms hours and
   K/D with friendly-fire separation.

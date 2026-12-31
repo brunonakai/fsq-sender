@@ -12,7 +12,7 @@
 -- Sending: curl.exe (ships with Windows 10/11) in a long-lived hidden helper, so the simulation is never blocked.
 
 local FSQ = {
-  version = "fsq-hook 1.3.1",
+  version = "fsq-hook 1.3.2",
   cfg = nil,
   instance = nil,      -- id of this DCS run; constant until DCS closes (the site uses it to tell two servers apart)
   helper = nil,        -- id of the current sender helper; changes whenever the helper is restarted
@@ -23,7 +23,7 @@ local FSQ = {
   unit_types = nil,    -- unitId -> aircraft type (built on demand, per mission)
   unit_types_mission = nil,
   out_dir = nil,
-  slot_rules = nil,    -- slot rules received from the site { at, lock, by_ucid = { ucid = { [normalized] = callsign } } }
+  slot_rules = nil,    -- slot rules received from the site { at, lock, by_ucid = { ucid = { [normalized] = { callsign, seats } } } }
   unit_names = nil,    -- unitId -> { normalized unit names } (per mission)
   unit_names_mission = nil,
   last_deny = {},      -- playerId -> os.time() of the last block notice
@@ -413,6 +413,9 @@ local MSG = {
     kicked     = "Flight Squad: Você foi movido para espectador: essa vaga não era sua no ATO.",
     no_checkin = "Flight Squad: vagas travadas para uma missão ATO. Faça check-in na sua vaga no site (e vincule sua conta com -fsq link) para entrar.",
     your_slot  = "Flight Squad: sua vaga no ATO é %s. Entre nela.",
+    seat_pilot = "piloto",
+    seat_second = "copiloto / 2º assento",
+    seat_crew  = "tripulação",
   },
   en = {
     linked     = "Flight Squad: your DCS account is linked to pilot %s.",
@@ -438,6 +441,9 @@ local MSG = {
     kicked     = "Flight Squad: You were moved to spectators: that slot was not yours in the ATO.",
     no_checkin = "Flight Squad: slots are locked for an ATO mission. Check in to your slot on the site (and link your account with -fsq link) to join.",
     your_slot  = "Flight Squad: your slot in the ATO is %s. Join it.",
+    seat_pilot = "pilot",
+    seat_second = "copilot / 2nd seat",
+    seat_crew  = "crew",
   },
   es = {
     linked     = "Flight Squad: tu cuenta DCS está vinculada al piloto %s.",
@@ -463,6 +469,9 @@ local MSG = {
     kicked     = "Flight Squad: Has pasado a espectador: esa plaza no era tuya en el ATO.",
     no_checkin = "Flight Squad: plazas bloqueadas para una misión ATO. Haz check-in en tu plaza en el sitio (y vincula tu cuenta con -fsq link) para entrar.",
     your_slot  = "Flight Squad: tu plaza en el ATO es %s. Entra en ella.",
+    seat_pilot = "piloto",
+    seat_second = "copiloto / 2.º asiento",
+    seat_crew  = "tripulación",
   },
   ru = {
     linked     = "Flight Squad: ваш аккаунт DCS привязан к пилоту %s.",
@@ -488,6 +497,9 @@ local MSG = {
     kicked     = "Flight Squad: Вы переведены в зрители: этот слот в ATO не ваш.",
     no_checkin = "Flight Squad: слоты заблокированы для миссии ATO. Отметьтесь на своём слоте на сайте (и привяжите аккаунт командой -fsq link), чтобы войти.",
     your_slot  = "Flight Squad: ваш слот в ATO — %s. Займите его.",
+    seat_pilot = "пилот",
+    seat_second = "второй пилот / 2-е место",
+    seat_crew  = "экипаж",
   },
 }
 
@@ -538,6 +550,13 @@ local function read_response()
   return data
 end
 
+-- Position in the aircraft: "804" is the pilot (0), "804_2" the second seat (1), "804_3" and up the rest of the crew (2).
+-- From the third seat on DCS and the ATO do not always list the crew in the same order (C-130J loadmaster), so those seats
+-- count as one group: a gunner may take either gun, but not the pilot's or the copilot's seat.
+local SEAT_LABEL = { [0] = "seat_pilot", [1] = "seat_second", [2] = "seat_crew" }
+local function seat_group(seat) return math.min(seat, 2) end
+local function seat_of_slot(slot) return seat_group((tonumber(tostring(slot):match("^%d+_(%d+)$")) or 1) - 1) end
+
 -- Slot rules from the site (part of every reply). Without a "slots" field there are no rules: nothing is blocked.
 local RULES_MAX_AGE = 120
 local function store_slot_rules(rules)
@@ -547,7 +566,10 @@ local function store_slot_rules(rules)
     if type(e) == "table" and e.ucid and e.callsign then
       note_lang(e.ucid, e.lang)
       by_ucid[e.ucid] = by_ucid[e.ucid] or {}
-      by_ucid[e.ucid][norm(e.callsign)] = tostring(e.callsign)
+      local key, seat = norm(e.callsign), tonumber(e.seat)
+      local rule = by_ucid[e.ucid][key] or { callsign = tostring(e.callsign), seats = {} }
+      by_ucid[e.ucid][key] = rule
+      if seat then rule.seats[seat_group(seat)] = true else rule.seats = { [0] = true, true, true } end   -- no seat (older site): any
     end
   end
   FSQ.slot_rules = { at = os.time(), lock = rules.lock and true or false, by_ucid = by_ucid }
@@ -904,12 +926,16 @@ local function slot_refusal(player_id, slot_id, seated)
   local found = {}
   for n in pairs(unit_id and names_of_unit(unit_id) or {}) do
     found[#found + 1] = n
-    if mine[n] then return end
+    if mine[n] and mine[n].seats[seat_of_slot(slot_id)] then return end
   end
   if seated and #found == 0 then return end
   if not seated then log_info("vaga barrada: slot " .. tostring(slot_id) .. " nomes da unidade [" .. table.concat(found, ",") .. "]") end
   local callsigns = {}
-  for _, cs in pairs(mine) do callsigns[#callsigns + 1] = cs end
+  for _, rule in pairs(mine) do
+    local all, one = rule.seats[0] and rule.seats[1] and rule.seats[2], nil
+    for seat = 0, 2 do one = one or (rule.seats[seat] and msg(ucid, SEAT_LABEL[seat])) end
+    callsigns[#callsigns + 1] = all and rule.callsign or rule.callsign .. " (" .. one .. ")"
+  end
   return msg(ucid, "your_slot", table.concat(callsigns, ", "))
 end
 

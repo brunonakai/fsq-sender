@@ -97,6 +97,10 @@ O hook reconhece a vaga pelo campo **PILOT** da unidade no editor de missão do 
 (ex.: `MANILA 1-1`). Maiúsculas, espaços e hífens não importam. O CALLSIGN não conta: sem o PILOT certo, ninguém entra na
 aeronave enquanto a trava estiver ligada.
 
+Em aeronave com tripulação, cada um só entra na posição do seu check-in: piloto, segundo assento (copiloto, RIO, WSO...) ou
+demais tripulantes. Do terceiro assento em diante as posições valem como um grupo só: um artilheiro pode pegar qualquer
+uma das armas, mas não o lugar do piloto nem o do copiloto.
+
 As vagas da ATO são de aeronave, então o check-in não libera Combined Arms. Se o site estiver fora do ar ou as regras
 tiverem mais de 2 minutos, **ninguém é bloqueado**.
 
